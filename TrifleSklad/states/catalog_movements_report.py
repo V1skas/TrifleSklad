@@ -10,7 +10,6 @@ from TrifleSklad.dao_legacy import MovementDAO, OwnerDAO, ProductCategoryDAO, St
 from TrifleSklad.declared import (
     MovementsType,
     format_amount,
-    format_transferred_qty,
     movements_status_list,
     movements_type_list,
 )
@@ -416,8 +415,6 @@ class CatalogMovementsReportState(AppState):
         unit = catalog.unit if catalog else ""
         divisible = catalog.divisible if catalog else False
         uniq = catalog.uniq if catalog else False
-        capacity = catalog.capacity if catalog else 0.0
-        no_fixed = catalog.no_fixed_capacity if catalog else False
 
         self.dialog_unit = unit or "од."
 
@@ -512,11 +509,7 @@ class CatalogMovementsReportState(AppState):
                 if 0 <= m.status < len(movements_status_list)
                 else "—"
             )
-            qty_label = (
-                format_transferred_qty(line.amount, line.units, divisible, capacity, no_fixed)
-                if (divisible and not no_fixed and capacity > 0)
-                else (format_amount(line.amount) if divisible else str(line.units))
-            )
+            qty_label = _fmt_dlg_stat(line.units, line.amount)
             unit_price_label = (
                 f"{line.price:.2f}"
                 if m.type == MovementsType.ADMISSION

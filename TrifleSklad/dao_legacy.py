@@ -2881,17 +2881,18 @@ class MovementDAO:
         destination_owner: Optional[str] = None,
         exclude_canceled: bool = False,
     ) -> int:
-        """Кількість рухів однієї позиції каталогу під фільтром — для пагінації
-        діалогу звіту «Рух по каталогу ТМЦ»."""
+        """Кількість позицій рухів однієї позиції каталогу під фільтром — для
+        пагінації діалогу звіту «Рух по каталогу ТМЦ» (узгоджено з рядками
+        `get_movements_by_catalog`)."""
         conditions = cls._movements_by_catalog_conditions(
             date_from, date_to, incoming_storage, destination_storage,
             incoming_owner, destination_owner, exclude_canceled,
         )
         statement = (
-            select(func.count(func.distinct(Movement.id)))
+            select(func.count(MovementProductsCatalog.id))
             .join(
-                MovementProductsCatalog,
-                MovementProductsCatalog.id_movement == Movement.id,
+                Movement,
+                Movement.id == MovementProductsCatalog.id_movement,
             )
             .where(MovementProductsCatalog.id_product_catalog == catalog_id)
         )

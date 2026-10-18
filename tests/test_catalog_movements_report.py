@@ -148,10 +148,67 @@ def test_get_movements_by_catalog_and_csv(session: Session, rx_session, catalog,
     assert state.dialog_issued == "1 од. (100 м)"
     assert state.dialog_price_history == "120.00 грн"
     assert len(state.movement_rows) == 2
-    # Перевіряємо колонку вартості одиниці в movement_rows (індекс 6)
+    # Перевіряємо колонку кількості (індекс 5) та вартості одиниці (індекс 6) в movement_rows
+    assert state.movement_rows[0][5] == "1 од. (100 м)"
+    assert state.movement_rows[1][5] == "1 од. (100 м)"
     assert state.movement_rows[0][6] == "—"  # Видача — прочерк
     assert state.movement_rows[1][6] == "120.00"  # Постачання — 120.00
 
     # Тест експорту CSV
     event_spec = state.export_csv()
     assert event_spec is not None
+
+
+def test_split_unit_amount_reconstruction_and_positions_count(session: Session, rx_session, catalog, places):
+    from TrifleSklad.dao.product import ProductDao
+
+    cable, _ = catalog
+    warehouse, _, site, owner, _ = places
+
+    # 1. Постачання бухти 100 м
+    parent_unit = make_unit(session, cable, warehouse, owner, count=100.0)
+    m_adm = make_movement(
+        session,
+        MovementsType.ADMISSION,
+        [parent_unit],
+        incoming_storage=warehouse,
+        incoming_owner=owner,
+        date="2026-08-01",
+        price=100.0,
+    )
+    # Додамо другу позицію того ж каталогу в це ж постачання (як для ТМЦ без фікс. ємності)
+    extra_unit = make_unit(session, cable, warehouse, owner, count=50.0)
+    extra_pos = models.MovementProductsCatalog(
+        id_movement=m_adm.id,
+        id_product_catalog=cable.id,
+        count=1,
+        price=100.0,
+    )
+    session.add(extra_pos)
+    session.flush()
+    session.add(models.MovementProducts(id_movement_product=extra_pos.id, id_product=extra_unit.id))
+    session.commit()
+
+    # 2. Відділяємо 40 м від першої бухти під видачу (залишок батька стає 60 м)
+    child_unit = ProductDao.split(session, parent_unit.id, 40.0)
+    session.commit()
+    m_iss = make_movement(
+        session,
+        MovementsType.ISSUE,
+        [child_unit],
+        incoming_storage=warehouse,
+        incoming_owner=owner,
+        destination_storage=site,
+        date="2026-08-05",
+    )
+
+    # Перевіряємо, що кількість позицій у діалозі дорівнює кількості рядків (2 у постачанні + 1 у видачі = 3)
+    count_items = MovementDAO.get_movements_by_catalog_count(cable.id)
+    _, lines = MovementDAO.get_movements_by_catalog(cable.id, limit=None)
+    assert count_items == len(lines) == 3
+
+    # Перевіряємо реконструкцію обсягу першої бухти на момент постачання (має бути 100 м, а не поточні 60 м)
+    adm_lines = [l for l in lines if l.movement.id == m_adm.id]
+    amounts = sorted(l.amount for l in adm_lines)
+    assert amounts == [50.0, 100.0]
+
