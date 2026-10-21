@@ -1,11 +1,14 @@
 """Гвард доступності повного редагування руху і транзакційне збереження."""
 
+from datetime import datetime
+
 import pytest
 from sqlmodel import select
 
 from TrifleSklad.audit import get_audit_history, parse_changes
 from TrifleSklad.declared import MovementsStatus, MovementsType
 from TrifleSklad.models import Movement, Product, Sale
+from TrifleSklad.services import movement_edit as movement_edit_module
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
 from tests.conftest import grant, make_movement, make_unit
@@ -13,6 +16,15 @@ from tests.conftest import grant, make_movement, make_unit
 WRITE_OFF_FULL = "write_offs:edit_full"
 TRANSFER_FULL = "movements:edit_full"
 SALE_FULL = "sales:edit_full"
+
+
+@pytest.fixture(autouse=True)
+def _freeze_clock(monkeypatch):
+    """Фіксує поточну дату для перевірки 30-денного вікна редагування, щоб
+    тести з фіксованими датами 2026-07-20 / 2026-07-27 не залежали від календаря."""
+    monkeypatch.setattr(
+        movement_edit_module, "now_local", lambda: datetime(2026, 7, 28, 12, 0, 0)
+    )
 
 
 @pytest.fixture

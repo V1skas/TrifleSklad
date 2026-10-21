@@ -148,6 +148,8 @@ from TrifleSklad.states.admission import (
 from TrifleSklad.views import admission as admission_views
 from TrifleSklad.states.stock_report import StockReportState
 from TrifleSklad.views import stock_report as stock_report_views
+from TrifleSklad.states.stock_by_date_report import StockByDateReportState
+from TrifleSklad.views import stock_by_date_report as stock_by_date_report_views
 from TrifleSklad.states.units_report import ListUnitsReportState, ViewUnitsReportState
 from TrifleSklad.views import units_report as units_report_views
 from TrifleSklad.states.catalog_movements_report import CatalogMovementsReportState
@@ -296,6 +298,7 @@ app.add_page(admission_views.edit_page, route=routes.MOVEMENT_ADMISSIONS_EDIT_ID
 app.add_page(admission_views.view_page, route=routes.MOVEMENT_ADMISSIONS_VIEW_ID + "[id]", on_load=ViewAdmissionState.on_load)
 
 app.add_page(stock_report_views.page, route=routes.REPORTS_STOCK, on_load=StockReportState.on_load)
+app.add_page(stock_by_date_report_views.page, route=routes.REPORTS_STOCK_BY_DATE, on_load=StockByDateReportState.on_load)
 app.add_page(units_report_views.list_page, route=routes.REPORTS_UNITS, on_load=ListUnitsReportState.on_load)
 app.add_page(units_report_views.view_page, route=routes.REPORTS_UNITS_VIEW_ID + "[id]", on_load=ViewUnitsReportState.on_load)
 app.add_page(catalog_movements_report_views.page, route=routes.REPORTS_CATALOG_MOVEMENTS, on_load=CatalogMovementsReportState.on_load)
