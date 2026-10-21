@@ -122,6 +122,23 @@ def _filter_card() -> rx.Component:
                 ),
             ),
             controls.filter_group(
+                "Тип руху",
+                rx.hstack(
+                    rx.foreach(
+                        State.movement_types_for_filter,
+                        lambda t: rx.checkbox(
+                            t[1],
+                            checked=t[2],
+                            on_change=lambda checked: State.set_movement_type(t[0], checked),
+                        ),
+                    ),
+                    spacing="5",
+                    wrap="wrap",
+                    align="center",
+                ),
+                height="auto",
+            ),
+            controls.filter_group(
                 "Скасовані рухи",
                 rx.checkbox(
                     "Виключити скасовані рухи",
@@ -340,7 +357,17 @@ def page_content() -> rx.Component:
 @require_login
 def page() -> rx.Component:
     return page_wrapper(
-        header_subpage("Звіти/Рух по каталогу", width="100%"),
+        header_subpage(
+            "Звіти/Рух по каталогу",
+            rx.button(
+                rx.icon("download", size=16),
+                "Експорт у .csv",
+                variant="outline",
+                size="2",
+                on_click=State.export_all_csv,
+            ),
+            width="100%",
+        ),
         rx.skeleton(page_content(), loading=State.in_progress, height="100%"),
         on_mount=State.on_load,
     )

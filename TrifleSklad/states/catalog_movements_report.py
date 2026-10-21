@@ -53,6 +53,60 @@ def _receiver_label(movement) -> str:
     return "—"
 
 
+def _format_csv_line(line, divisible: bool, include_title: bool = False) -> list:
+    """Формує масив полів одного рядка CSV для експорту руху ТМЦ."""
+    m = line.movement
+    m_type = movements_type_list.get(m.type, "—")
+
+    src_storage = m.incoming_storage.title if m.incoming_storage else "—"
+    if m.type == MovementsType.ADMISSION:
+        sender = line.supplier_title or "—"
+    elif m.type == MovementsType.SALE_RETURN:
+        sender = line.sender or "Клієнт"
+    else:
+        sender = m.incoming_owner.title if m.incoming_owner else "—"
+
+    if m.destination_storage:
+        dst_storage = m.destination_storage.title
+    elif m.type == MovementsType.WRITE_OFF:
+        dst_storage = "Списано"
+    else:
+        dst_storage = "—"
+
+    if line.recipient:
+        receiver = line.recipient
+    elif m.type == MovementsType.SALE:
+        receiver = "Клієнт"
+    elif m.type == MovementsType.WRITE_OFF:
+        receiver = "Списано"
+    else:
+        receiver = m.destination_owner.title if m.destination_owner else "—"
+
+    qty_str = format_amount(line.amount) if divisible else str(line.units)
+
+    is_admission = m.type == MovementsType.ADMISSION
+    unit_price_str = f"{line.price:.2f}" if is_admission else "—"
+    line_cost_str = (
+        f"{line.line_cost:.2f}"
+        if (is_admission and line.line_cost is not None)
+        else "—"
+    )
+
+    row = [m.date, m_type]
+    if include_title:
+        row.append(line.catalog_title or "—")
+    row.extend([
+        src_storage,
+        sender,
+        dst_storage,
+        receiver,
+        qty_str,
+        unit_price_str,
+        line_cost_str,
+    ])
+    return row
+
+
 class CatalogMovementsReportState(AppState):
     in_progress: bool = True
 
@@ -74,6 +128,7 @@ class CatalogMovementsReportState(AppState):
     date_from: str = ""
     date_to: str = ""
     exclude_canceled: bool = False
+    selected_movement_types: List[int] = []
 
     # Пошук усередині селектів складів (їх може бути багато, зокрема клієнти).
     search_incoming_storage: str = ""
@@ -113,6 +168,7 @@ class CatalogMovementsReportState(AppState):
         self.list_owners = [(str(o.id), o.title) for o in OwnerDAO.get_all()]
 
     def _reload(self):
+        movement_types = self.selected_movement_types or None
         count_items = MovementDAO.get_catalog_movement_summary_count(
             date_from=self.date_from,
             date_to=self.date_to,
@@ -123,6 +179,7 @@ class CatalogMovementsReportState(AppState):
             exclude_canceled=self.exclude_canceled,
             category_id=int(self.filter_category) if self.filter_category else None,
             search=self.search_text or None,
+            movement_types=movement_types,
         )
         self._all_pages, catalog_rows = MovementDAO.get_catalog_movement_summary_paginated(
             page=self._current_page,
@@ -137,6 +194,7 @@ class CatalogMovementsReportState(AppState):
             exclude_canceled=self.exclude_canceled,
             category_id=int(self.filter_category) if self.filter_category else None,
             search=self.search_text or None,
+            movement_types=movement_types,
         )
 
         catalog_ids = [r[0] for r in catalog_rows]
@@ -148,6 +206,7 @@ class CatalogMovementsReportState(AppState):
             destination_storage=self.filter_destination_storage or None,
             incoming_owner=self.filter_incoming_owner or None,
             destination_owner=self.filter_destination_owner or None,
+            movement_types=movement_types,
         )
         prices = MovementDAO.get_catalog_admission_prices(catalog_ids)
 
@@ -260,6 +319,13 @@ class CatalogMovementsReportState(AppState):
             return self._storages_cache
         return [s for s in self._storages_cache if term in s[1].lower()]
 
+    @rx.var
+    def movement_types_for_filter(self) -> List[Tuple[int, str, bool]]:
+        return [
+            (type_id, title, type_id in self.selected_movement_types)
+            for type_id, title in movements_type_list.items()
+        ]
+
     # --- events ---
 
     @rx.event
@@ -284,6 +350,7 @@ class CatalogMovementsReportState(AppState):
             self.date_from = ""
             self.date_to = ""
             self.exclude_canceled = False
+            self.selected_movement_types = []
             self.search_incoming_storage = ""
             self.search_destination_storage = ""
             self.is_movements_open = False
@@ -361,6 +428,17 @@ class CatalogMovementsReportState(AppState):
         self._reload()
 
     @rx.event
+    def set_movement_type(self, type_id: int, checked: bool):
+        if checked and type_id not in self.selected_movement_types:
+            self.selected_movement_types = self.selected_movement_types + [type_id]
+        elif not checked and type_id in self.selected_movement_types:
+            self.selected_movement_types = [
+                t for t in self.selected_movement_types if t != type_id
+            ]
+        self._current_page = 1
+        self._reload()
+
+    @rx.event
     def on_change_search_incoming_storage(self, value: str):
         self.search_incoming_storage = value
 
@@ -379,6 +457,7 @@ class CatalogMovementsReportState(AppState):
         self.date_from = ""
         self.date_to = ""
         self.exclude_canceled = False
+        self.selected_movement_types = []
         self.search_incoming_storage = ""
         self.search_destination_storage = ""
         self._current_page = 1
@@ -417,6 +496,7 @@ class CatalogMovementsReportState(AppState):
         uniq = catalog.uniq if catalog else False
 
         self.dialog_unit = unit or "од."
+        movement_types = self.selected_movement_types or None
 
         # Завантажуємо статистику для діалогу
         stats_dict = MovementDAO.get_catalog_movement_stats(
@@ -427,6 +507,7 @@ class CatalogMovementsReportState(AppState):
             destination_storage=self.filter_destination_storage or None,
             incoming_owner=self.filter_incoming_owner or None,
             destination_owner=self.filter_destination_owner or None,
+            movement_types=movement_types,
         )
         cat_stats = stats_dict.get(catalog_id, {})
 
@@ -485,6 +566,7 @@ class CatalogMovementsReportState(AppState):
             incoming_owner=self.filter_incoming_owner or None,
             destination_owner=self.filter_destination_owner or None,
             exclude_canceled=self.exclude_canceled,
+            movement_types=movement_types,
         )
         self._dialog_all_pages, lines = MovementDAO.get_movements_by_catalog(
             catalog_id,
@@ -498,6 +580,7 @@ class CatalogMovementsReportState(AppState):
             incoming_owner=self.filter_incoming_owner or None,
             destination_owner=self.filter_destination_owner or None,
             exclude_canceled=self.exclude_canceled,
+            movement_types=movement_types,
         )
 
         rows: List[Tuple[str, str, str, str, str, str, str, str, str]] = []
@@ -589,6 +672,7 @@ class CatalogMovementsReportState(AppState):
             incoming_owner=self.filter_incoming_owner or None,
             destination_owner=self.filter_destination_owner or None,
             exclude_canceled=self.exclude_canceled,
+            movement_types=self.selected_movement_types or None,
         )
 
         output = io.StringIO()
@@ -608,62 +692,56 @@ class CatalogMovementsReportState(AppState):
         ])
 
         for line in lines:
-            m = line.movement
-            m_type = movements_type_list.get(m.type, "—")
-
-            src_storage = m.incoming_storage.title if m.incoming_storage else "—"
-            if m.type == MovementsType.ADMISSION:
-                sender = line.supplier_title or "—"
-            elif m.type == MovementsType.SALE_RETURN:
-                sender = line.sender or "Клієнт"
-            else:
-                sender = m.incoming_owner.title if m.incoming_owner else "—"
-
-            if m.destination_storage:
-                dst_storage = m.destination_storage.title
-            elif m.type == MovementsType.WRITE_OFF:
-                dst_storage = "Списано"
-            else:
-                dst_storage = "—"
-
-            if line.recipient:
-                receiver = line.recipient
-            elif m.type == MovementsType.SALE:
-                receiver = "Клієнт"
-            elif m.type == MovementsType.WRITE_OFF:
-                receiver = "Списано"
-            else:
-                receiver = m.destination_owner.title if m.destination_owner else "—"
-
-            qty_str = (
-                format_amount(line.amount)
-                if divisible
-                else str(line.units)
-            )
-
-            is_admission = (m.type == MovementsType.ADMISSION)
-            unit_price_str = f"{line.price:.2f}" if is_admission else "—"
-            line_cost_str = (
-                f"{line.line_cost:.2f}"
-                if (is_admission and line.line_cost is not None)
-                else "—"
-            )
-
-            writer.writerow([
-                m.date,
-                m_type,
-                src_storage,
-                sender,
-                dst_storage,
-                receiver,
-                qty_str,
-                unit_price_str,
-                line_cost_str,
-            ])
+            writer.writerow(_format_csv_line(line, divisible, include_title=False))
 
         csv_text = output.getvalue()
         file_title = self.selected_title.replace(" ", "_").replace("/", "_")
         filename = f"movements_{file_title}_{now_local().strftime('%Y%m%d_%H%M%S')}.csv"
+        return rx.download(
+            data=csv_text,
+            filename=filename,
+            mime_type="text/csv",
+        )
+
+    @rx.event
+    def export_all_csv(self):
+        lines = MovementDAO.get_all_catalog_movements(
+            date_from=self.date_from,
+            date_to=self.date_to,
+            incoming_storage=self.filter_incoming_storage or None,
+            destination_storage=self.filter_destination_storage or None,
+            incoming_owner=self.filter_incoming_owner or None,
+            destination_owner=self.filter_destination_owner or None,
+            exclude_canceled=self.exclude_canceled,
+            category_id=int(self.filter_category) if self.filter_category else None,
+            search=self.search_text or None,
+            movement_types=self.selected_movement_types or None,
+        )
+
+        output = io.StringIO()
+        # UTF-8 BOM для коректного відкриття кирилиці в MS Excel
+        output.write("\ufeff")
+        writer = csv.writer(output, delimiter=";")
+        writer.writerow([
+            "Дата",
+            "Тип руху",
+            "Найменування",
+            "Місце відправлення",
+            "Відправник",
+            "Місце отримання",
+            "Отримувач",
+            "Кількість",
+            "Вартість одиниці",
+            "Загальна вартість у постачанні",
+        ])
+
+        for line in lines:
+            writer.writerow(
+                _format_csv_line(line, line.catalog_divisible, include_title=True)
+            )
+
+        csv_text = output.getvalue()
+        filename = f"catalog_movements_{now_local().strftime('%Y%m%d_%H%M%S')}.csv"
         return rx.download(
             data=csv_text,
             filename=filename,
