@@ -90,6 +90,8 @@ from TrifleSklad.states.user import (
     ViewUserState,
 )
 from TrifleSklad.views import user as user_views
+from TrifleSklad.states.profile import ProfileState
+from TrifleSklad.views import profile as profile_views
 from TrifleSklad.states.write_off import (
     AddWriteOffState,
     EditWriteOffState,
@@ -180,6 +182,7 @@ app.app_wraps[5, "Overlay"] = overlay_wrap
 
 app.add_page(frontend.index_page, route=routes.INDEX)
 app.add_page(frontend.welcome_page, route=routes.WELCOME)
+app.add_page(profile_views.profile_page, route=routes.PROFILE, on_load=ProfileState.on_load)
 app.add_page(
     frontend.auth_page,
     route=routes.LOGIN,

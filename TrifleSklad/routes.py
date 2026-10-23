@@ -1,6 +1,7 @@
 INDEX = "/"
 LOGIN = "/login"
 WELCOME = "/welcome"
+PROFILE = "/profile"
 
 ADMIN_TAB = "/admin/[tab]/"
 ADMIN_TAB_PAGE = "/admin/[tab]/[page]/"
