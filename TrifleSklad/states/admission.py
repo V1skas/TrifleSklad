@@ -668,7 +668,6 @@ class MovementProductCatalogAddEditFormState(rx.State):
         self.item = MovementProductsCatalog(
             count=0, price=0.0, id_product_catalog=-1, products=[]
         )
-
         self.is_product_uniq = False
         self.selected_divisible = False
         self.selected_capacity = 0
@@ -975,6 +974,18 @@ class MovementProductCatalogDetailedViewState(rx.State):
             count=0, price=0.0, id_product_catalog=-1, products=[]
         )
 
+    @rx.event
+    async def open_unit_view(self, unit_id: Optional[int] = None):
+        if not unit_id:
+            return None
+        view_adm = await self.get_state(ViewAdmissionState)
+        if view_adm.dialog_open and view_adm.item is not None and view_adm.item.id is not None:
+            view_adm._keep_product_dialog_admission_id = view_adm.item.id
+        edit_adm = await self.get_state(EditAdmissionState)
+        if edit_adm.is_open_product_catalog_dialog and edit_adm.item is not None and edit_adm.item.id is not None:
+            edit_adm._keep_product_dialog_admission_id = edit_adm.item.id
+        return rx.redirect(f"{routes.REPORTS_UNITS_VIEW_ID}{unit_id}")
+
 
 class ListAdmissionState(MovementListFilterMixin, AppState):
     items: List[Admission] = []
@@ -1000,6 +1011,9 @@ class ListAdmissionState(MovementListFilterMixin, AppState):
             destination_owner=self.filter_destination_owner,
             supplier=self.filter_supplier,
             catalog_ids=self.selected_catalog_ids,
+            sort_by=self.sort_by,
+            sort_dir=self.sort_dir,
+            sort_specs=self.sort_specs,
         )
 
     @rx.var
@@ -1087,6 +1101,7 @@ class AddAdmissionState(LookupCreatorsMixin, AppState):
     is_open_product_catalog_dialog: bool = False
     product_catalog_dialog_page: str = ""
     is_product_dialog_view_mode: bool = False
+    _keep_product_dialog_admission_id: int = -1
 
     def _load_suppliers(self):
         self.list_suppliers = [
@@ -1536,6 +1551,7 @@ class EditAdmissionState(FullEditMixin, AppState):
     is_open_product_catalog_dialog: bool = False
     product_catalog_dialog_page: str = ""
     is_product_dialog_view_mode: bool = False
+    _keep_product_dialog_admission_id: int = -1
 
     # Позиції, які користувач прибрав із переліку: видаляються при збереженні,
     # а не одразу при кліку (щоб «Скасувати» справді нічого не змінювало).
@@ -1596,7 +1612,7 @@ class EditAdmissionState(FullEditMixin, AppState):
         self.item.movement.total_cost = self._nds_split()[2]
 
     @rx.event
-    def on_load(self, id: str = ""):
+    async def on_load(self, id: str = ""):
         id = id or self._route_param("id", "")
         guard = self.access_guard(Action.ADMISSIONS_EDIT)
         if guard is not None:
@@ -1605,9 +1621,6 @@ class EditAdmissionState(FullEditMixin, AppState):
 
         self.in_process = True
         self.search_name_destination_storage = ""
-        self.is_open_product_catalog_dialog = False
-        self.product_catalog_dialog_page = self.ProductCatalogDialogPages.EMPTY
-        self.current_product_catalog_index = -1
 
         self._load_suppliers()
         self._load_storages()
@@ -1621,6 +1634,21 @@ class EditAdmissionState(FullEditMixin, AppState):
             yield rx.redirect(routes.MOVEMENT_ADMISSIONS)
             yield rx.toast.error("Запис не знайдено!")
             return
+
+        if (
+            self._keep_product_dialog_admission_id == int(id)
+            and self.is_open_product_catalog_dialog
+            and self.product_catalog_dialog_page == self.ProductCatalogDialogPages.VIEW
+            and 0 <= self.current_product_catalog_index < len(self.item.movement.products_catalog)
+        ):
+            self._keep_product_dialog_admission_id = -1
+            view_state = await self.get_state(MovementProductCatalogDetailedViewState)
+            view_state.set_item(self.item.movement.products_catalog[self.current_product_catalog_index])
+        else:
+            self._keep_product_dialog_admission_id = -1
+            self.is_open_product_catalog_dialog = False
+            self.product_catalog_dialog_page = self.ProductCatalogDialogPages.EMPTY
+            self.current_product_catalog_index = -1
 
         # Гвард повного редагування (право + вікно + відсутність пізніших рухів)
         # спільний для всіх операцій — див. FullEditMixin/MovementEditService.
@@ -1964,16 +1992,16 @@ class ViewAdmissionState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
 
     dialog_open: bool = False
     current_product_catalog_index: int = -1
-
-    cancel_conflict_movements: List[Movement] = []
-    is_cancel_conflict_dialog_open: bool = False
+    _keep_product_dialog_admission_id: int = -1
 
     @rx.event
-    def on_load(self, id: str = ""):
+    async def on_load(self, id: str = ""):
         id = id or self._route_param("id", "")
         guard = self.access_guard(Action.ADMISSIONS_VIEW)
         if guard is not None:
             yield guard
+            return
+        if not id or not str(id).strip().isdigit():
             return
         self.in_process = True
         item = AdmissionDAO.get_by_id_with_all_relationship(int(id))
@@ -1983,9 +2011,31 @@ class ViewAdmissionState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
             yield rx.toast.error("Запис не знайдено!")
             return
         self.item = item
-        self.dialog_open = False
-        self.current_product_catalog_index = -1
+
+        if (
+            self._keep_product_dialog_admission_id == self.item.id
+            and self.dialog_open
+            and 0 <= self.current_product_catalog_index < len(self.item.movement.products_catalog)
+        ):
+            self._keep_product_dialog_admission_id = -1
+            view_state = await self.get_state(MovementProductCatalogDetailedViewState)
+            view_state.set_item(self.item.movement.products_catalog[self.current_product_catalog_index])
+        else:
+            self._keep_product_dialog_admission_id = -1
+            self.dialog_open = False
+            self.current_product_catalog_index = -1
+
+        list_id_products = [
+            product.id
+            for pc in self.item.movement.products_catalog
+            for product in pc.products
+        ]
         self._load_history(self.item.id)
+        self._restore_or_reset_conflict_dialog(
+            self.item.id,
+            list_id_products,
+            is_canceled=False,
+        )
         self.in_process = False
 
     @rx.event
@@ -1993,23 +2043,6 @@ class ViewAdmissionState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
         if self.item is None:
             return
         return rx.redirect(routes.MOVEMENT_ADMISSIONS_EDIT_ID + str(self.item.id))
-
-    @rx.var
-    def cancel_conflict_rows(self) -> List[Tuple[str, str, str, str, str]]:
-        return [
-            (
-                str(m.id),
-                movements_type_list.get(m.type, "—"),
-                m.date,
-                movements_status_list[m.status],
-                routes.movement_view_url(m.type, m.id),
-            )
-            for m in self.cancel_conflict_movements
-        ]
-
-    @rx.event
-    def set_cancel_conflict_dialog_open(self, value: bool):
-        self.is_cancel_conflict_dialog_open = value
 
     @rx.var
     def item_status(self) -> str:

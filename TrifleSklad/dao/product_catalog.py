@@ -36,7 +36,11 @@ class ProductCatalogDao:
 
     @staticmethod
     def get_count_with_search(session: Session, search_str: Optional[str] = None, category_id: Optional[str] = None) -> int:
-        condition = ProductCatalog.title.ilike(f"%{search_str.strip()}%") if search_str and search_str.strip() else True
+        condition = (
+            func.lower(ProductCatalog.title).like(f"%{search_str.strip().lower()}%")
+            if search_str and search_str.strip()
+            else True
+        )
         statement = select(func.count(ProductCatalog.id)).where(condition).where(ProductCatalog.is_deleted == False)
         if category_id and category_id not in ("", "all"):
             children = ProductCategoryDao.get_children(int(category_id), session)
@@ -53,7 +57,11 @@ class ProductCatalogDao:
         search_str: Optional[str] = None,
         category_id: Optional[str] = None,
     ) -> Tuple[int, Sequence[ProductCatalog]]:
-        condition = ProductCatalog.title.ilike(f"%{search_str.strip()}%") if search_str and search_str.strip() else True
+        condition = (
+            func.lower(ProductCatalog.title).like(f"%{search_str.strip().lower()}%")
+            if search_str and search_str.strip()
+            else True
+        )
         total_pages = max(math.ceil(count_items / limit), 1)
         skip = (page - 1) * limit
 

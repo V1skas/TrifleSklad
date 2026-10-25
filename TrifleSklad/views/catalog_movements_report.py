@@ -269,7 +269,7 @@ def _movements_dialog() -> rx.Component:
                                     rx.table.cell(m[5], width="1%", white_space="nowrap"),
                                     rx.table.cell(m[6], width="1%", white_space="nowrap"),
                                     rx.table.cell(m[7], width="1%", white_space="nowrap"),
-                                    on_click=rx.redirect(m[8]),
+                                    on_click=State.open_movement_view(m[8]),
                                     cursor="pointer",
                                     _hover={"background_color": rx.color("accent", 3)},
                                 ),
@@ -348,7 +348,6 @@ def page_content() -> rx.Component:
             controls.empty_placeholder("Рухів по каталогу не знайдено"),
         ),
         pagination(State),
-        _movements_dialog(),
         spacing="4",
         width="100%",
     )
@@ -368,6 +367,9 @@ def page() -> rx.Component:
             ),
             width="100%",
         ),
-        rx.skeleton(page_content(), loading=State.in_progress, height="100%"),
+        rx.fragment(
+            rx.skeleton(page_content(), loading=State.in_progress, height="100%"),
+            _movements_dialog(),
+        ),
         on_mount=State.on_load,
     )

@@ -5,7 +5,7 @@ import reflex as rx
 import math
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import aliased, joinedload, selectinload
 from sqlmodel import select, func, or_, and_, update
 
 from TrifleSklad.audit import record_action
@@ -517,7 +517,7 @@ class ProductCatalogDAO:
     @classmethod
     def get_count_with_search(cls, search_str: Optional[str] = None, category_id: Optional[str] = None) -> int:
         if search_str is not None and search_str.strip():
-            condition = ProductCatalog.title.ilike(f"%{search_str.strip()}%")
+            condition = func.lower(ProductCatalog.title).like(f"%{search_str.strip().lower()}%")
         else:
             condition = True
 
@@ -533,7 +533,7 @@ class ProductCatalogDAO:
     @classmethod
     def get_all_with_relationships_by_page(cls, page: int = 1, count_items: int = 0, limit: int = 20, search_str: Optional[str] = None, category_id: Optional[str] = None) -> tuple[int, List[ProductCatalog]]:
         if search_str is not None and search_str.strip():
-            condition = ProductCatalog.title.ilike(f"%{search_str.strip()}%")
+            condition = func.lower(ProductCatalog.title).like(f"%{search_str.strip().lower()}%")
         else:
             condition = True
 
@@ -1859,6 +1859,9 @@ class ProductDAO:
         exclude_types: Optional[List[int]] = None,
         category_id: Optional[int] = None,
         search: Optional[str] = None,
+        sort_by: str = "title",
+        sort_dir: str = "asc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
     ) -> List[tuple]:
         """Звіт «Наявність ТМЦ»: позиції каталогу, що зараз лежать на місцях
         зберігання, із сумарною кількістю та числом одиниць. Фільтри —
@@ -1891,7 +1894,6 @@ class ProductDAO:
                 ProductCatalog.capacity,
                 ProductCatalog.no_fixed_capacity,
             )
-            .order_by(ProductCatalog.title)
         )
         if catalog_id is not None:
             statement = statement.where(ProductCatalog.id == catalog_id)
@@ -1916,6 +1918,25 @@ class ProductDAO:
                 if term.isdigit():
                     conditions.append(Product.id == int(term))
                 statement = statement.where(or_(*conditions))
+
+        total_count_expr = func.coalesce(func.sum(Product.count), 0)
+        units_count_expr = func.count(Product.id)
+        sort_map = {
+            "title": func.lower(ProductCatalog.title),
+            "unit": func.lower(func.coalesce(ProductCatalog.unit, "")),
+            "total_count": total_count_expr,
+            "units_count": units_count_expr,
+        }
+        statement = _apply_order_by(
+            statement,
+            sort_map,
+            sort_specs=sort_specs,
+            tie_breaker_col=ProductCatalog.id,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+            default_col="title",
+            default_dir="asc",
+        )
 
         with rx.session() as session:
             rows = session.exec(statement).all()
@@ -2250,6 +2271,9 @@ class ProductDAO:
         exclude_types: Optional[List[int]] = None,
         category_id: Optional[int] = None,
         search: Optional[str] = None,
+        sort_by: str = "title",
+        sort_dir: str = "asc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
     ) -> List[tuple]:
         """Звіт «Наявність ТМЦ на дату»: згруповані за позиціями каталогу залишки
         станом на `target_date`.
@@ -2288,7 +2312,25 @@ class ProductDAO:
                 (cid, data[0], data[1], data[2], data[3], data[4])
                 for cid, data in grouped.items()
             ]
-            result.sort(key=lambda r: (r[1] or "").lower())
+            if not sort_specs and sort_by:
+                sort_specs = [(sort_by, sort_dir or "asc")]
+
+            if sort_specs:
+                for col_name, direction in reversed(sort_specs):
+                    reverse = (direction or "asc").lower() == "desc"
+                    if col_name == "units_count":
+                        result.sort(key=lambda r: r[4], reverse=reverse)
+                    elif col_name == "total_count":
+                        result.sort(
+                            key=lambda r: float(r[3]) if r[5] else float(r[4]),
+                            reverse=reverse,
+                        )
+                    elif col_name == "unit":
+                        result.sort(key=lambda r: (r[2] or "").lower(), reverse=reverse)
+                    else:
+                        result.sort(key=lambda r: (r[1] or "").lower(), reverse=reverse)
+            else:
+                result.sort(key=lambda r: (r[1] or "").lower())
             return result
 
     @classmethod
@@ -2482,15 +2524,20 @@ class ProductDAO:
         count_items: int = 0,
         search: Optional[str] = None,
         catalog_id: Optional[int] = None,
+        sort_by: str = "id",
+        sort_dir: str = "desc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
     ) -> tuple[int, List[Product]]:
         """Сторінка живих одиниць ТМЦ (із каталогом/місцем/власником) для переліку
-        одиниць у звіті. Сортування — за id (новіші зверху)."""
+        одиниць у звіті."""
         total_pages = max(1, math.ceil(count_items / limit))
         skip = (max(1, page) - 1) * limit
 
         statement = (
             select(Product)
             .join(ProductCatalog, Product.id_product_catalog == ProductCatalog.id)
+            .outerjoin(Storage, Product.id_storage == Storage.id)
+            .outerjoin(Owner, Product.id_owner == Owner.id)
             .options(
                 joinedload(Product.product_catalog),
                 joinedload(Product.storage),
@@ -2511,7 +2558,25 @@ class ProductDAO:
                 conditions.append(Product.id == int(term))
             statement = statement.where(or_(*conditions))
 
-        statement = statement.order_by(Product.id.desc()).offset(skip).limit(limit)
+        sort_map = {
+            "id": Product.id,
+            "title": func.lower(ProductCatalog.title),
+            "serial_number": func.lower(func.coalesce(Product.serial_number, "")),
+            "count": Product.count,
+            "storage": func.lower(func.coalesce(Storage.title, "")),
+            "owner": func.lower(func.coalesce(Owner.title, "")),
+            "excluded": Product.excluded_from_accounting,
+        }
+        statement = _apply_order_by(
+            statement,
+            sort_map,
+            sort_specs=sort_specs,
+            tie_breaker_col=Product.id,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+            default_col="id",
+            default_dir="desc",
+        ).offset(skip).limit(limit)
 
         with rx.session() as session:
             items = session.exec(statement).all()
@@ -2629,6 +2694,42 @@ def _reconcile_catalog_instances(movement: Movement) -> None:
             seen[pid] = pc.product
 
 
+def _apply_order_by(
+    statement,
+    sort_map: dict,
+    sort_specs: Optional[List[Tuple[str, str]]] = None,
+    tie_breaker_col = None,
+    sort_by: Optional[str] = None,
+    sort_dir: Optional[str] = None,
+    default_col: str = "id",
+    default_dir: str = "desc",
+):
+    clauses = []
+    if not sort_specs and sort_by:
+        sort_specs = [(sort_by, sort_dir or default_dir)]
+
+    if sort_specs:
+        for col_name, direction in sort_specs:
+            if col_name in sort_map:
+                expr = sort_map[col_name]
+                dir_lower = (direction or "asc").lower()
+                order_clause = expr.asc() if dir_lower == "asc" else expr.desc()
+                clauses.append(order_clause)
+
+    if not clauses:
+        default_expr = sort_map.get(default_col, tie_breaker_col)
+        if default_expr is not None:
+            order_clause = default_expr.asc() if default_dir.lower() == "asc" else default_expr.desc()
+            clauses.append(order_clause)
+
+    if tie_breaker_col is not None:
+        has_id_spec = bool(sort_specs and any(c == "id" for c, _ in sort_specs))
+        if not has_id_spec:
+            clauses.append(tie_breaker_col.desc())
+
+    return statement.order_by(*clauses)
+
+
 class MovementDAO:
     @classmethod
     def get_all(cls) -> List[Movement]:
@@ -2710,6 +2811,9 @@ class MovementDAO:
         incoming_owner: Optional[str] = None,
         destination_owner: Optional[str] = None,
         catalog_ids: Optional[List[int]] = None,
+        sort_by: str = "id",
+        sort_dir: str = "desc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
     ) -> tuple[int, List[Movement]]:
         """Сторінкований перелік рухів одного типу з фільтром за датою/статусами,
         складом/власником та позиціями каталогу. Дата — рядок ISO 'YYYY-MM-DD'."""
@@ -2723,6 +2827,11 @@ class MovementDAO:
         for cond in conditions:
             count_stmt = count_stmt.where(cond)
 
+        inc_storage = aliased(Storage)
+        dst_storage = aliased(Storage)
+        inc_owner = aliased(Owner)
+        dst_owner = aliased(Owner)
+
         with rx.session() as session:
             total = session.exec(count_stmt).one()
             total_pages = max(1, math.ceil(total / limit))
@@ -2730,6 +2839,10 @@ class MovementDAO:
 
             statement = (
                 select(Movement)
+                .outerjoin(inc_storage, Movement.id_incoming_storage == inc_storage.id)
+                .outerjoin(dst_storage, Movement.id_destination_storage == dst_storage.id)
+                .outerjoin(inc_owner, Movement.id_incoming_owner == inc_owner.id)
+                .outerjoin(dst_owner, Movement.id_destination_owner == dst_owner.id)
                 .options(
                     joinedload(Movement.incoming_storage),
                     joinedload(Movement.incoming_owner),
@@ -2740,7 +2853,26 @@ class MovementDAO:
             )
             for cond in conditions:
                 statement = statement.where(cond)
-            statement = statement.order_by(Movement.id.desc()).offset(skip).limit(limit)
+
+            sort_map = {
+                "id": Movement.id,
+                "date": Movement.date,
+                "incoming_storage": func.lower(func.coalesce(inc_storage.title, "")),
+                "incoming_owner": func.lower(func.coalesce(inc_owner.title, "")),
+                "destination_storage": func.lower(func.coalesce(dst_storage.title, "")),
+                "destination_owner": func.lower(func.coalesce(dst_owner.title, "")),
+                "status": Movement.status,
+            }
+            statement = _apply_order_by(
+                statement,
+                sort_map,
+                sort_specs=sort_specs,
+                tie_breaker_col=Movement.id,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+                default_col="id",
+                default_dir="desc",
+            ).offset(skip).limit(limit)
 
             movements = session.exec(statement).all()
             if len(movements) > 0:
@@ -4032,6 +4164,9 @@ class AdmissionDAO:
         destination_owner: Optional[str] = None,
         supplier: Optional[str] = None,
         catalog_ids: Optional[List[int]] = None,
+        sort_by: str = "id",
+        sort_dir: str = "desc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
     ) -> tuple[int, List[Admission]]:
         conditions = movement_filter_conditions(
             date_from, date_to, statuses,
@@ -4062,6 +4197,11 @@ class AdmissionDAO:
 
             statement = (
                 select(Admission)
+                .join(Movement, Admission.id == Movement.id)
+                .outerjoin(Supplier, Admission.id_supplier == Supplier.id)
+                .outerjoin(Storage, Movement.id_destination_storage == Storage.id)
+                .outerjoin(Owner, Movement.id_destination_owner == Owner.id)
+                .outerjoin(PaymentType, Admission.id_payment_type == PaymentType.id)
                 .options(
                     joinedload(Admission.supplier),
                     joinedload(Admission.payment_type),
@@ -4075,9 +4215,28 @@ class AdmissionDAO:
             )
             for cond in admission_conditions:
                 statement = statement.where(cond)
-            statement = (
-                statement.order_by(Admission.id.desc()).offset(skip).limit(limit)
-            )
+
+            sort_map = {
+                "id": Admission.id,
+                "date": Movement.date,
+                "supplier": func.lower(func.coalesce(Supplier.title, "")),
+                "storage": func.lower(func.coalesce(Storage.title, "")),
+                "owner": func.lower(func.coalesce(Owner.title, "")),
+                "payment_type": func.lower(func.coalesce(PaymentType.title, "")),
+                "total_cost": func.coalesce(Movement.total_cost, 0.0),
+                "flag_nds": Admission.flag_nds,
+                "status": Movement.status,
+            }
+            statement = _apply_order_by(
+                statement,
+                sort_map,
+                sort_specs=sort_specs,
+                tie_breaker_col=Admission.id,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+                default_col="id",
+                default_dir="desc",
+            ).offset(skip).limit(limit)
             admissions = session.exec(statement).all()
             if len(admissions) > 0:
                 session.expunge_all()
@@ -4512,6 +4671,9 @@ class IssueDAO:
         site: Optional[str] = None,
         recipient: Optional[str] = None,
         catalog_ids: Optional[List[int]] = None,
+        sort_by: str = "id",
+        sort_dir: str = "desc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
     ) -> tuple[int, List[Issue]]:
         # Місце призначення видачі (площадка/відділ) — це destination_storage руху.
         conditions = movement_filter_conditions(
@@ -4543,6 +4705,9 @@ class IssueDAO:
 
             statement = (
                 select(Issue)
+                .join(Movement, Issue.id == Movement.id)
+                .outerjoin(Storage, Movement.id_destination_storage == Storage.id)
+                .outerjoin(Worker, Issue.id_recipient == Worker.id)
                 .options(
                     joinedload(Issue.movement).options(
                         joinedload(Movement.incoming_storage),
@@ -4555,9 +4720,24 @@ class IssueDAO:
             )
             for cond in issue_conditions:
                 statement = statement.where(cond)
-            statement = (
-                statement.order_by(Issue.id.desc()).offset(skip).limit(limit)
-            )
+
+            sort_map = {
+                "id": Issue.id,
+                "date": Movement.date,
+                "destination_storage": func.lower(func.coalesce(Storage.title, "")),
+                "recipient": func.lower(func.coalesce(Worker.fio, "")),
+                "status": Movement.status,
+            }
+            statement = _apply_order_by(
+                statement,
+                sort_map,
+                sort_specs=sort_specs,
+                tie_breaker_col=Issue.id,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+                default_col="id",
+                default_dir="desc",
+            ).offset(skip).limit(limit)
             issues = session.exec(statement).all()
             if len(issues) > 0:
                 session.expunge_all()
@@ -4735,6 +4915,9 @@ class ClientIssueDAO:
         recipient: Optional[str] = None,
         contract_number: Optional[str] = None,
         catalog_ids: Optional[List[int]] = None,
+        sort_by: str = "id",
+        sort_dir: str = "desc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
     ) -> tuple[int, List[ClientIssue]]:
         conditions = movement_filter_conditions(
             date_from, date_to, statuses,
@@ -4752,8 +4935,12 @@ class ClientIssueDAO:
                 client_issue_conditions.append(ClientIssue.id_recipient == int(recipient))
             except (TypeError, ValueError):
                 pass
-        if contract_number:
-            client_issue_conditions.append(ClientIssue.contract_number.contains(contract_number))
+        if contract_number and contract_number.strip():
+            client_issue_conditions.append(
+                func.lower(func.coalesce(ClientIssue.contract_number, "")).like(
+                    f"%{contract_number.strip().lower()}%"
+                )
+            )
 
         with rx.session() as session:
             count_stmt = select(func.count(ClientIssue.id)).where(ClientIssue.id.in_(movement_ids))
@@ -4765,6 +4952,9 @@ class ClientIssueDAO:
 
             statement = (
                 select(ClientIssue)
+                .join(Movement, ClientIssue.id == Movement.id)
+                .outerjoin(Storage, Movement.id_destination_storage == Storage.id)
+                .outerjoin(Worker, ClientIssue.id_recipient == Worker.id)
                 .options(
                     joinedload(ClientIssue.movement).options(
                         joinedload(Movement.incoming_storage),
@@ -4777,9 +4967,25 @@ class ClientIssueDAO:
             )
             for cond in client_issue_conditions:
                 statement = statement.where(cond)
-            statement = (
-                statement.order_by(ClientIssue.id.desc()).offset(skip).limit(limit)
-            )
+
+            sort_map = {
+                "id": ClientIssue.id,
+                "date": Movement.date,
+                "destination_storage": func.lower(func.coalesce(Storage.title, "")),
+                "contract_number": func.lower(func.coalesce(ClientIssue.contract_number, "")),
+                "recipient": func.lower(func.coalesce(Worker.fio, "")),
+                "status": Movement.status,
+            }
+            statement = _apply_order_by(
+                statement,
+                sort_map,
+                sort_specs=sort_specs,
+                tie_breaker_col=ClientIssue.id,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+                default_col="id",
+                default_dir="desc",
+            ).offset(skip).limit(limit)
             client_issues = session.exec(statement).all()
             if len(client_issues) > 0:
                 session.expunge_all()
@@ -4954,6 +5160,9 @@ class SaleDAO:
         incoming_owner: Optional[str] = None,
         responsible: Optional[str] = None,
         catalog_ids: Optional[List[int]] = None,
+        sort_by: str = "id",
+        sort_dir: str = "desc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
     ) -> tuple[int, List[Sale]]:
         conditions = movement_filter_conditions(
             date_from, date_to, statuses,
@@ -4983,6 +5192,9 @@ class SaleDAO:
 
             statement = (
                 select(Sale)
+                .join(Movement, Sale.id == Movement.id)
+                .outerjoin(Storage, Movement.id_incoming_storage == Storage.id)
+                .outerjoin(Worker, Sale.id_responsible == Worker.id)
                 .options(
                     joinedload(Sale.movement).options(
                         joinedload(Movement.incoming_storage),
@@ -4994,9 +5206,25 @@ class SaleDAO:
             )
             for cond in sale_conditions:
                 statement = statement.where(cond)
-            statement = (
-                statement.order_by(Sale.id.desc()).offset(skip).limit(limit)
-            )
+
+            sort_map = {
+                "id": Sale.id,
+                "date": Movement.date,
+                "incoming_storage": func.lower(func.coalesce(Storage.title, "")),
+                "responsible": func.lower(func.coalesce(Worker.fio, "")),
+                "total_cost": func.coalesce(Movement.total_cost, 0.0),
+                "status": Movement.status,
+            }
+            statement = _apply_order_by(
+                statement,
+                sort_map,
+                sort_specs=sort_specs,
+                tie_breaker_col=Sale.id,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+                default_col="id",
+                default_dir="desc",
+            ).offset(skip).limit(limit)
             sales = session.exec(statement).all()
             if len(sales) > 0:
                 session.expunge_all()
@@ -5190,6 +5418,9 @@ class SaleReturnDAO:
         statuses: Optional[List[int]] = None,
         destination_storage: Optional[str] = None,
         catalog_ids: Optional[List[int]] = None,
+        sort_by: str = "id",
+        sort_dir: str = "desc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
     ) -> tuple[int, List[SaleReturn]]:
         conditions = movement_filter_conditions(
             date_from, date_to, statuses,
@@ -5210,16 +5441,34 @@ class SaleReturnDAO:
 
             statement = (
                 select(SaleReturn)
+                .join(Movement, SaleReturn.id == Movement.id)
+                .outerjoin(Storage, Movement.id_destination_storage == Storage.id)
                 .options(
                     joinedload(SaleReturn.movement).options(
                         joinedload(Movement.destination_storage),
                     ),
                 )
                 .where(SaleReturn.id.in_(movement_ids))
-                .order_by(SaleReturn.id.desc())
-                .offset(skip)
-                .limit(limit)
             )
+
+            sort_map = {
+                "id": SaleReturn.id,
+                "date": Movement.date,
+                "id_sale": SaleReturn.id_sale,
+                "destination_storage": func.lower(func.coalesce(Storage.title, "")),
+                "total_cost": func.coalesce(Movement.total_cost, 0.0),
+                "status": Movement.status,
+            }
+            statement = _apply_order_by(
+                statement,
+                sort_map,
+                sort_specs=sort_specs,
+                tie_breaker_col=SaleReturn.id,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+                default_col="id",
+                default_dir="desc",
+            ).offset(skip).limit(limit)
             returns = session.exec(statement).all()
             if len(returns) > 0:
                 session.expunge_all()

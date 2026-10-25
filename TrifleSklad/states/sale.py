@@ -68,6 +68,9 @@ class ListSaleState(MovementListFilterMixin, AppState):
             incoming_owner=self.filter_incoming_owner,
             responsible=self.filter_responsible,
             catalog_ids=self.selected_catalog_ids,
+            sort_by=self.sort_by,
+            sort_dir=self.sort_dir,
+            sort_specs=self.sort_specs,
         )
 
     @rx.var
@@ -123,9 +126,6 @@ class ViewSaleState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
     in_process: bool = True
 
     _products_movement_list_state: Optional[ProductsMovementListState] = None
-
-    cancel_conflict_movements: List[Movement] = []
-    is_cancel_conflict_dialog_open: bool = False
 
     expanded_positions: Dict[int, bool] = {}
 
@@ -211,23 +211,6 @@ class ViewSaleState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
             else 0.0
         )
 
-    @rx.var
-    def cancel_conflict_rows(self) -> List[Tuple[str, str, str, str, str]]:
-        return [
-            (
-                str(m.id),
-                movements_type_list.get(m.type, "—"),
-                m.date,
-                movements_status_list[m.status],
-                routes.movement_view_url(m.type, m.id),
-            )
-            for m in self.cancel_conflict_movements
-        ]
-
-    @rx.event
-    def set_cancel_conflict_dialog_open(self, value: bool):
-        self.is_cancel_conflict_dialog_open = value
-
     @rx.event
     def toggle_position(self, index: int):
         self.expanded_positions[index] = not self.expanded_positions.get(index, False)
@@ -244,6 +227,8 @@ class ViewSaleState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
         guard = self.access_guard(Action.SALES_VIEW)
         if guard is not None:
             yield guard
+            return
+        if not id or not str(id).strip().isdigit():
             return
         self.in_process = True
         self.expanded_positions = {}
@@ -265,6 +250,11 @@ class ViewSaleState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
                 all_products.append(product)
         self._products_movement_list_state.items = all_products
         self._load_history(self.item.id)
+        self._restore_or_reset_conflict_dialog(
+            self.item.id,
+            [p.id for p in all_products],
+            is_canceled=self.current_is_canceled,
+        )
         self.in_process = False
 
     @rx.event

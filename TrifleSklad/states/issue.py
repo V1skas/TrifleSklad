@@ -79,6 +79,9 @@ class ListIssueState(MovementListFilterMixin, AppState):
             site=self.filter_site,
             recipient=self.filter_recipient,
             catalog_ids=self.selected_catalog_ids,
+            sort_by=self.sort_by,
+            sort_dir=self.sort_dir,
+            sort_specs=self.sort_specs,
         )
 
     @rx.event
@@ -153,15 +156,14 @@ class ViewIssueState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
 
     _products_selector_state: Optional[ProductsMovementListState] = None
 
-    cancel_conflict_movements: List[Movement] = []
-    is_cancel_conflict_dialog_open: bool = False
-
     @rx.event
     async def on_load(self, id: str = ""):
         id = id or self._route_param("id", "")
         guard = self.access_guard(Action.ISSUES_VIEW)
         if guard is not None:
             yield guard
+            return
+        if not id or not str(id).strip().isdigit():
             return
         self.in_process = True
         item = IssueDAO.get_by_id_with_movement_product_storage_owner_recipient(int(id))
@@ -182,6 +184,11 @@ class ViewIssueState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
                 all_products.append(product)
         self._products_selector_state.items = all_products
         self._load_history(self.item.id)
+        self._restore_or_reset_conflict_dialog(
+            self.item.id,
+            [p.id for p in all_products],
+            is_canceled=self.current_is_canceled,
+        )
         self.in_process = False
 
     @rx.event
@@ -197,23 +204,6 @@ class ViewIssueState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
     @rx.var
     def current_is_canceled(self) -> bool:
         return self.item is not None and self.item.movement.status == MovementsStatus.CANCELED
-
-    @rx.var
-    def cancel_conflict_rows(self) -> List[Tuple[str, str, str, str, str]]:
-        return [
-            (
-                str(m.id),
-                movements_type_list.get(m.type, "—"),
-                m.date,
-                movements_status_list[m.status],
-                routes.movement_view_url(m.type, m.id),
-            )
-            for m in self.cancel_conflict_movements
-        ]
-
-    @rx.event
-    def set_cancel_conflict_dialog_open(self, value: bool):
-        self.is_cancel_conflict_dialog_open = value
 
     @rx.event
     def on_click_cancel(self):

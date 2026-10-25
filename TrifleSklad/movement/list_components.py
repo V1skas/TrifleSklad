@@ -244,3 +244,48 @@ def pagination(State) -> rx.Component:
         justify="center",
         width="100%",
     )
+
+
+def sortable_column_header(
+    label: str,
+    column: str,
+    state,
+    **props,
+) -> rx.Component:
+    """Заголовок стовпця таблиці з індикатором і перемиканням сортування (ASC/DESC/виключення).
+    При сортуванні за 2+ стовпцями відображає порядковий номер пріоритету."""
+    props.setdefault("color", rx.color("accent", 2))
+    props.setdefault("cursor", "pointer")
+    props.setdefault("user_select", "none")
+    dir_val = state.sort_directions[column]
+    idx_val = state.sort_indices[column]
+    return rx.table.column_header_cell(
+        rx.hstack(
+            rx.text(label, weight="bold", white_space="nowrap"),
+            rx.cond(
+                dir_val,
+                rx.hstack(
+                    rx.cond(
+                        dir_val == "asc",
+                        rx.icon("arrow-up", size=14),
+                        rx.icon("arrow-down", size=14),
+                    ),
+                    rx.cond(
+                        state.has_multiple_sorts,
+                        rx.badge(idx_val.to_string(), size="1", variant="surface", radius="full"),
+                    ),
+                    spacing="1",
+                    align="center",
+                    flex_shrink="0",
+                ),
+                rx.icon("arrow-up-down", size=13, opacity="0.45", flex_shrink="0"),
+            ),
+            spacing="1",
+            align="center",
+            display="inline-flex",
+            white_space="nowrap",
+        ),
+        on_click=state.toggle_sort(column),
+        **props,
+    )
+

@@ -1,6 +1,7 @@
 import reflex as rx
 
 from TrifleSklad import routes
+from TrifleSklad.movement.list_components import sortable_column_header
 from TrifleSklad.states.stock_by_date_report import ALL, StockByDateReportState
 from TrifleSklad.views.auth import require_login
 from TrifleSklad.views.templates import controls
@@ -271,7 +272,7 @@ def _storages_dialog() -> rx.Component:
             rx.flex(
                 rx.dialog.close(
                     rx.button(
-                        "Закрити", on_click=State.set_storages_open(False)
+                        "Закрити", on_click=State.close_storages
                     )
                 ),
                 justify="end",
@@ -333,9 +334,7 @@ def _units_dialog() -> rx.Component:
                                 rx.table.cell(
                                     unit[3], width="1%", white_space="nowrap"
                                 ),
-                                on_click=rx.redirect(
-                                    f"{routes.REPORTS_UNITS_VIEW_ID}{unit[0]}"
-                                ),
+                                on_click=State.open_unit_view(unit[0]),
                                 cursor="pointer",
                                 _hover={"background_color": rx.color("accent", 3)},
                             ),
@@ -365,28 +364,35 @@ def _units_dialog() -> rx.Component:
     )
 
 
+def _header(label: str, column: str, **props) -> rx.Component:
+    return sortable_column_header(
+        label,
+        column,
+        State,
+        **props,
+    )
+
+
 def _table() -> rx.Component:
     return rx.table.root(
         rx.table.header(
             rx.table.row(
-                rx.table.column_header_cell(
-                    "Назва позиції", color=rx.color("accent", 2)
-                ),
-                rx.table.column_header_cell(
+                _header("Назва позиції", "title"),
+                _header(
                     "Одиниць ТМЦ",
-                    color=rx.color("accent", 2),
+                    "units_count",
                     width="1%",
                     white_space="nowrap",
                 ),
-                rx.table.column_header_cell(
+                _header(
                     "Кількість",
-                    color=rx.color("accent", 2),
+                    "total_count",
                     width="1%",
                     white_space="nowrap",
                 ),
-                rx.table.column_header_cell(
+                _header(
                     "Од. виміру",
-                    color=rx.color("accent", 2),
+                    "unit",
                     width="1%",
                     white_space="nowrap",
                 ),
@@ -432,9 +438,6 @@ def page_content() -> rx.Component:
                 ),
             ),
         ),
-        _export_settings_dialog(),
-        _storages_dialog(),
-        _units_dialog(),
         spacing="4",
         width="100%",
     )
@@ -454,6 +457,11 @@ def page() -> rx.Component:
             ),
             width="100%",
         ),
-        rx.skeleton(page_content(), loading=State.in_progress, height="100%"),
+        rx.fragment(
+            rx.skeleton(page_content(), loading=State.in_progress, height="100%"),
+            _export_settings_dialog(),
+            _storages_dialog(),
+            _units_dialog(),
+        ),
         on_mount=State.on_load,
     )

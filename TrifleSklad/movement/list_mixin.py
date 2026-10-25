@@ -1,5 +1,5 @@
 from datetime import date
-from typing import List, Tuple
+from typing import ClassVar, Dict, List, Optional, Tuple
 
 import reflex as rx
 
@@ -37,6 +37,30 @@ class MovementListFilterMixin(rx.State, mixin=True):
     _current_page: int = 1
     _all_pages: int = 1
     _limit: int = 20
+
+    # Сортування
+    DEFAULT_SORT_SPECS: ClassVar[List[Tuple[str, str]]] = [("id", "desc")]
+    sort_specs: List[Tuple[str, str]] = [("id", "desc")]
+
+    @rx.var
+    def sort_directions(self) -> Dict[str, str]:
+        return {col: direction for col, direction in self.sort_specs}
+
+    @rx.var
+    def sort_indices(self) -> Dict[str, int]:
+        return {col: i + 1 for i, (col, _) in enumerate(self.sort_specs)}
+
+    @rx.var
+    def has_multiple_sorts(self) -> bool:
+        return len(self.sort_specs) > 1
+
+    @rx.var
+    def sort_by(self) -> str:
+        return self.sort_specs[0][0] if self.sort_specs else "id"
+
+    @rx.var
+    def sort_dir(self) -> str:
+        return self.sort_specs[0][1] if self.sort_specs else "desc"
 
     # Чи скидались значення фільтрів у цій сесії. Скид робиться лише при першому
     # вході в розділ; повернення з детального перегляду (повторний монтаж
@@ -204,12 +228,34 @@ class MovementListFilterMixin(rx.State, mixin=True):
         if not self._filters_initialized:
             self._filters_initialized = True
             self.is_filter_open = False
+            self.sort_specs = list(self.DEFAULT_SORT_SPECS)
             self._reset_filter_values()
             self._reset_section_filter_values()
     # ======================
 
     # Event handlers
     # ======================
+    @rx.event
+    def toggle_sort(self, column: str):
+        specs = list(self.sort_specs)
+        default = list(self.DEFAULT_SORT_SPECS)
+        if specs == default and (not default or column != default[0][0]):
+            self.sort_specs = [(column, "asc")]
+        else:
+            col_idx = next((i for i, (c, _) in enumerate(specs) if c == column), None)
+            if col_idx is None:
+                specs.append((column, "asc"))
+            else:
+                current_dir = specs[col_idx][1]
+                if current_dir == "asc":
+                    specs[col_idx] = (column, "desc")
+                else:
+                    specs.pop(col_idx)
+            self.sort_specs = specs if specs else list(default)
+        self._current_page = 1
+        self._reload()
+        return rx.call_script(SCROLL_TOP_SCRIPT)
+
     @rx.event
     def toggle_filter(self):
         self.is_filter_open = not self.is_filter_open
@@ -289,6 +335,7 @@ class MovementListFilterMixin(rx.State, mixin=True):
     def reset_filters(self):
         # Значення секційних фільтрів скидає хук (переозначений у підкласах);
         # is_filter_open не чіпаємо — картка лишається відкритою.
+        self.sort_specs = list(self.DEFAULT_SORT_SPECS)
         self._reset_filter_values()
         self._reset_section_filter_values()
         self._reload()

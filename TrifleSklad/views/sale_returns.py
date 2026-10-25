@@ -3,7 +3,13 @@ import reflex as rx
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
 from TrifleSklad.models import SaleReturn
-from TrifleSklad.movement.list_components import filter_button, filter_card, filter_select, pagination
+from TrifleSklad.movement.list_components import (
+    filter_button,
+    filter_card,
+    filter_select,
+    pagination,
+    sortable_column_header,
+)
 from TrifleSklad.states.sale_returns import (
     AddSaleReturnsState,
     EditSaleReturnsState,
@@ -50,7 +56,7 @@ def _cancel_conflict_dialog() -> rx.Component:
                             rx.table.cell(row[1]),
                             rx.table.cell(row[2]),
                             rx.table.cell(row[3]),
-                            on_click=rx.redirect(row[4]),
+                            on_click=ViewSaleReturnsState.open_conflict_movement(row[4]),
                             cursor="pointer",
                             _hover={"background_color": rx.color("accent", 3)},
                         ),
@@ -177,7 +183,6 @@ def _view_positions_table() -> rx.Component:
 
 def view_page_content() -> rx.Component:
     return rx.vstack(
-        _cancel_conflict_dialog(),
         titled_section(
             "Загальна інформація",
             field_row("Дата", ViewSaleReturnsState.item.movement.date),
@@ -233,21 +238,37 @@ def view_page() -> rx.Component:
             left=controls.button_back(routes.MOVEMENT_SALE_RETURNS, label="Повернутись"),
             width="100%",
         ),
-        rx.skeleton(view_page_content(), loading=ViewSaleReturnsState.in_process, height="100%"),
+        rx.fragment(
+            rx.skeleton(view_page_content(), loading=ViewSaleReturnsState.in_process, height="100%"),
+            _cancel_conflict_dialog(),
+        ),
     )
 
 
 def _table_row(item: SaleReturn) -> rx.Component:
     return rx.table.row(
-        rx.table.cell(rx.text(item.id)),
-        rx.table.row_header_cell(item.movement.date, align="left"),
-        rx.table.cell(rx.text(item.id_sale)),
+        rx.table.cell(rx.text(item.id), width="1%", white_space="nowrap"),
+        rx.table.row_header_cell(
+            rx.text(item.movement.date, white_space="nowrap"),
+            align="left",
+            white_space="nowrap",
+        ),
+        rx.table.cell(rx.text(item.id_sale), width="1%", white_space="nowrap"),
         rx.table.cell(rx.text(item.movement.destination_storage.title)),
-        rx.table.cell(rx.text(item.movement.total_cost)),
-        rx.table.cell(rx.text(ListSaleReturnsState.get_movement_statuses[item.movement.status])),
+        rx.table.cell(rx.text(item.movement.total_cost), white_space="nowrap"),
+        rx.table.cell(rx.text(ListSaleReturnsState.get_movement_statuses[item.movement.status]), white_space="nowrap"),
         on_click=rx.redirect(f"{routes.MOVEMENT_SALE_RETURNS_VIEW_ID}{item.id}"),
         cursor="pointer",
         _hover={"background_color": rx.color("accent", 3)},
+    )
+
+
+def _header(label: str, column: str, **props) -> rx.Component:
+    return sortable_column_header(
+        label,
+        column,
+        ListSaleReturnsState,
+        **props,
     )
 
 
@@ -255,12 +276,12 @@ def _table() -> rx.Component:
     return rx.table.root(
         rx.table.header(
             rx.table.row(
-                rx.table.column_header_cell("№", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Дата", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Продаж №", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Склад призначення", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Компенсація", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Статус", color=rx.color("accent", 2)),
+                _header("№", "id", width="1%", white_space="nowrap"),
+                _header("Дата", "date", white_space="nowrap"),
+                _header("Продаж №", "id_sale", width="1%", white_space="nowrap"),
+                _header("Склад призначення", "destination_storage"),
+                _header("Компенсація", "total_cost", white_space="nowrap"),
+                _header("Статус", "status", white_space="nowrap"),
             ),
             background_color=rx.color("accent", 9),
         ),

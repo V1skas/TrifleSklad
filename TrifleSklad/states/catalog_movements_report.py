@@ -140,6 +140,7 @@ class CatalogMovementsReportState(AppState):
 
     # Діалог зі списком рухів обраної позиції.
     is_movements_open: bool = False
+    _keep_dialog_on_return: bool = False
     selected_title: str = ""
     selected_catalog_id: int = -1
     # Статистика обраної позиції для діалогу:
@@ -368,10 +369,19 @@ class CatalogMovementsReportState(AppState):
         self._reload()
 
         # Повернення з перегляду руху — відновлюємо відкритий діалог.
-        if self.is_movements_open and self.selected_catalog_id != -1:
+        if self._keep_dialog_on_return and self.is_movements_open and self.selected_catalog_id != -1:
+            self._keep_dialog_on_return = False
             self._load_movements(self.selected_catalog_id, self.selected_title)
+        else:
+            self._keep_dialog_on_return = False
+            self.set_movements_open(False)
 
         self.in_progress = False
+
+    @rx.event
+    def open_movement_view(self, url: str):
+        self._keep_dialog_on_return = True
+        return rx.redirect(url)
 
     @rx.event
     def on_change_search_text(self, value: str):

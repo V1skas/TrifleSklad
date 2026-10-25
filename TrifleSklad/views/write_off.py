@@ -9,7 +9,13 @@ from TrifleSklad.movement.inline_creator_components import (
     owner_create_dialog,
     storage_create_dialog,
 )
-from TrifleSklad.movement.list_components import filter_button, filter_card, filter_select, pagination
+from TrifleSklad.movement.list_components import (
+    filter_button,
+    filter_card,
+    filter_select,
+    pagination,
+    sortable_column_header,
+)
 from TrifleSklad.movement.products.frontend import index as products_widget
 from TrifleSklad.states.write_off import (
     AddWriteOffState,
@@ -25,14 +31,27 @@ from TrifleSklad.views.templates.layouts import field_row, header_subpage, page_
 
 def _table_row(item: Movement) -> rx.Component:
     return rx.table.row(
-        rx.table.cell(rx.text(item.id)),
-        rx.table.row_header_cell(item.date, align="left"),
+        rx.table.cell(rx.text(item.id), width="1%", white_space="nowrap"),
+        rx.table.row_header_cell(
+            rx.text(item.date, white_space="nowrap"),
+            align="left",
+            white_space="nowrap",
+        ),
         rx.table.cell(rx.text(item.incoming_storage.title)),
         rx.table.cell(rx.text(item.incoming_owner.title)),
-        rx.table.cell(rx.text(ListWriteOffState.get_movement_statuses[item.status])),
+        rx.table.cell(rx.text(ListWriteOffState.get_movement_statuses[item.status]), white_space="nowrap"),
         on_click=rx.redirect(f"{routes.MOVEMENT_WRITE_OFFS_VIEW_ID}{item.id}"),
         cursor="pointer",
         _hover={"background_color": rx.color("accent", 3)},
+    )
+
+
+def _header(label: str, column: str, **props) -> rx.Component:
+    return sortable_column_header(
+        label,
+        column,
+        ListWriteOffState,
+        **props,
     )
 
 
@@ -40,11 +59,11 @@ def _table() -> rx.Component:
     return rx.table.root(
         rx.table.header(
             rx.table.row(
-                rx.table.column_header_cell("№", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Дата", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Склад", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Власник", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Статус", color=rx.color("accent", 2)),
+                _header("№", "id", width="1%", white_space="nowrap"),
+                _header("Дата", "date", white_space="nowrap"),
+                _header("Склад", "incoming_storage"),
+                _header("Власник", "incoming_owner"),
+                _header("Статус", "status", white_space="nowrap"),
             ),
             background_color=rx.color("accent", 9),
         ),
@@ -279,7 +298,7 @@ def _cancel_conflict_dialog() -> rx.Component:
                             rx.table.cell(row[1]),
                             rx.table.cell(row[2]),
                             rx.table.cell(row[3]),
-                            on_click=rx.redirect(row[4]),
+                            on_click=ViewWriteOffState.open_conflict_movement(row[4]),
                             cursor="pointer",
                             _hover={"background_color": rx.color("accent", 3)},
                         ),
@@ -305,7 +324,6 @@ def _cancel_conflict_dialog() -> rx.Component:
 
 def view_page_content() -> rx.Component:
     return rx.vstack(
-        _cancel_conflict_dialog(),
         titled_section(
             "Загальна інформація",
             field_row("Дата", ViewWriteOffState.item.date),
@@ -350,5 +368,8 @@ def view_page() -> rx.Component:
             left=controls.button_back(routes.MOVEMENT_WRITE_OFFS, label="Повернутись"),
             width="100%",
         ),
-        rx.skeleton(view_page_content(), loading=ViewWriteOffState.in_process, height="100%"),
+        rx.fragment(
+            rx.skeleton(view_page_content(), loading=ViewWriteOffState.in_process, height="100%"),
+            _cancel_conflict_dialog(),
+        ),
     )

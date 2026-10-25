@@ -1,12 +1,32 @@
+import sqlite3
 from datetime import datetime
 from typing import ClassVar, List, Optional
 
-from sqlalchemy import Column, DateTime, Text, func
+from sqlalchemy import Column, DateTime, Text, event, func
+from sqlalchemy.engine import Engine
 from sqlmodel import Field, Relationship
 
 import reflex as rx
 
 from TrifleSklad.utils.clock import now_local
+
+
+def _sqlite_lower(value: Optional[str]) -> Optional[str]:
+    return value.lower() if isinstance(value, str) else value
+
+
+def _sqlite_upper(value: Optional[str]) -> Optional[str]:
+    return value.upper() if isinstance(value, str) else value
+
+
+@event.listens_for(Engine, "connect")
+def _register_sqlite_unicode_functions(dbapi_connection, _connection_record) -> None:
+    # На проді використовується MySQL (де LOWER/UPPER нативно підтримують UTF-8
+    # і немає методу create_function), а SQLite використовується лише на тестовій
+    # машині (де вбудований LOWER() працює тільки для ASCII).
+    if isinstance(dbapi_connection, sqlite3.Connection):
+        dbapi_connection.create_function("lower", 1, _sqlite_lower)
+        dbapi_connection.create_function("upper", 1, _sqlite_upper)
 
 # `rx.Model` завжди оголошує успадковане `id: Optional[int] = Field(primary_key=True)`.
 # У SQLModel 0.0.39 (на відміну від 0.0.24, з якою створювались наявні таблиці)
