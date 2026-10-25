@@ -109,6 +109,21 @@ def _filter_card() -> rx.Component:
                     State.on_change_destination_owner,
                 ),
                 controls.filter_group(
+                    "Бухгалтерський облік",
+                    rx.select.root(
+                        rx.select.trigger(placeholder="Усі", width="100%"),
+                        rx.select.content(
+                            rx.select.item("Усі", value=ALL),
+                            rx.select.item("Включені в облік", value="included"),
+                            rx.select.item("Поза обліком", value="excluded"),
+                            width="100%",
+                        ),
+                        value=State.filter_accounting,
+                        on_change=State.on_change_accounting,
+                        width="100%",
+                    ),
+                ),
+                controls.filter_group(
                     "Період",
                     rx.hstack(
                         _date_input(State.date_from, State.on_change_date_from),

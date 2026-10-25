@@ -18,6 +18,7 @@ class ListUnitsReportState(AppState):
     list_catalog: List[Tuple[str, str]] = []
     search_str: Optional[str] = None
     filter_catalog_id: str = ALL
+    filter_accounting: str = ALL
 
     DEFAULT_SORT_SPECS: ClassVar[List[Tuple[str, str]]] = [("id", "desc")]
     sort_specs: List[Tuple[str, str]] = [("id", "desc")]
@@ -55,7 +56,9 @@ class ListUnitsReportState(AppState):
         return None
 
     def _load_list(self):
-        count_items = ProductDAO.get_units_count(self.search_str, self._catalog_filter())
+        count_items = ProductDAO.get_units_count(
+            self.search_str, self._catalog_filter(), accounting=self.filter_accounting
+        )
         self._all_pages, self.items = ProductDAO.get_units_paginated(
             page=self._current_page,
             limit=self._limit,
@@ -65,6 +68,7 @@ class ListUnitsReportState(AppState):
             sort_by=self.sort_by,
             sort_dir=self.sort_dir,
             sort_specs=self.sort_specs,
+            accounting=self.filter_accounting,
         )
 
     @rx.var
@@ -116,6 +120,7 @@ class ListUnitsReportState(AppState):
         self._current_page = 1
         self.search_str = None
         self.filter_catalog_id = ALL
+        self.filter_accounting = ALL
         self._load_catalog_options()
         self._load_list()
         self.in_progress = False
@@ -130,6 +135,12 @@ class ListUnitsReportState(AppState):
     @rx.event
     def on_change_filter_catalog(self, value: str):
         self.filter_catalog_id = value
+        self._current_page = 1
+        self._load_list()
+
+    @rx.event
+    def on_change_filter_accounting(self, value: str):
+        self.filter_accounting = value
         self._current_page = 1
         self._load_list()
 

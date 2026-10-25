@@ -60,6 +60,7 @@ class StockByDateReportState(AppState):
     target_date: str = ""
     filter_category: str = ""
     filter_storage: str = ""
+    filter_accounting: str = ALL
     include_warehouse: bool = True
     include_site: bool = False
     include_department: bool = False
@@ -126,6 +127,7 @@ class StockByDateReportState(AppState):
             sort_by=self.sort_by,
             sort_dir=self.sort_dir,
             sort_specs=self.sort_specs,
+            accounting=self.filter_accounting,
         )
         self.rows = [
             (
@@ -210,6 +212,7 @@ class StockByDateReportState(AppState):
             self.target_date = now_local().strftime("%Y-%m-%d")
             self.filter_category = ""
             self.filter_storage = ""
+            self.filter_accounting = ALL
             self.include_warehouse = True
             self.include_site = False
             self.include_department = False
@@ -267,6 +270,10 @@ class StockByDateReportState(AppState):
         self.filter_storage = "" if value == ALL else value
 
     @rx.event
+    def on_change_accounting(self, value: str):
+        self.filter_accounting = value
+
+    @rx.event
     def on_change_include_warehouse(self, value: bool):
         self.include_warehouse = value
         self._sync_storage_filter()
@@ -299,6 +306,7 @@ class StockByDateReportState(AppState):
         self.target_date = now_local().strftime("%Y-%m-%d")
         self.filter_category = ""
         self.filter_storage = ""
+        self.filter_accounting = ALL
         self.include_warehouse = True
         self.include_site = False
         self.include_department = False
@@ -322,6 +330,7 @@ class StockByDateReportState(AppState):
             exclude_types=self._excluded_types(),
             category_id=int(self.filter_category) if self.filter_category else None,
             search=self.search_text or None,
+            accounting=self.filter_accounting,
         )
         self.storage_rows = [
             (
@@ -386,6 +395,7 @@ class StockByDateReportState(AppState):
             catalog_id=self.selected_catalog_id,
             storage_id=storage_id,
             search=self.search_text or None,
+            accounting=self.filter_accounting,
         )
         self.unit_rows = [
             (
@@ -439,6 +449,7 @@ class StockByDateReportState(AppState):
             sort_by=self.sort_by,
             sort_dir=self.sort_dir,
             sort_specs=self.sort_specs,
+            accounting=self.filter_accounting,
         )
         if not grouped:
             return rx.toast.warning("Немає даних для експорту")
@@ -482,6 +493,7 @@ class StockByDateReportState(AppState):
                 exclude_types=self._excluded_types(),
                 category_id=int(self.filter_category) if self.filter_category else None,
                 search=self.search_text or None,
+                accounting=self.filter_accounting,
             )
             storages_by_catalog: Dict[int, List[tuple]] = {}
             for row in by_storage:
@@ -544,6 +556,7 @@ class StockByDateReportState(AppState):
             exclude_types=self._excluded_types(),
             category_id=int(self.filter_category) if self.filter_category else None,
             search=self.search_text or None,
+            accounting=self.filter_accounting,
         )
         if not by_storage:
             return rx.toast.warning("Немає даних для експорту")

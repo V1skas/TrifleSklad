@@ -58,6 +58,7 @@ class StockReportState(AppState):
     filter_category: str = ""
     filter_storage: str = ""
     filter_owner: str = ""
+    filter_accounting: str = ALL
     exclude_warehouse: bool = False
     exclude_site: bool = False
     exclude_department: bool = False
@@ -130,6 +131,7 @@ class StockReportState(AppState):
             sort_by=self.sort_by,
             sort_dir=self.sort_dir,
             sort_specs=self.sort_specs,
+            accounting=self.filter_accounting,
         )
         self.rows = [
             (
@@ -249,6 +251,7 @@ class StockReportState(AppState):
             self.filter_category = ""
             self.filter_storage = ""
             self.filter_owner = ""
+            self.filter_accounting = ALL
             self.exclude_warehouse = False
             self.exclude_site = False
             self.exclude_department = False
@@ -310,6 +313,11 @@ class StockReportState(AppState):
         self._reload()
 
     @rx.event
+    def on_change_accounting(self, value: str):
+        self.filter_accounting = value
+        self._reload()
+
+    @rx.event
     def on_change_exclude_warehouse(self, value: bool):
         self.exclude_warehouse = value
         self._sync_storage_filter()
@@ -340,6 +348,7 @@ class StockReportState(AppState):
         self.filter_category = ""
         self.filter_storage = ""
         self.filter_owner = ""
+        self.filter_accounting = ALL
         self.exclude_warehouse = False
         self.exclude_site = False
         self.exclude_department = False
@@ -356,6 +365,7 @@ class StockReportState(AppState):
             int(self.filter_owner) if self.filter_owner else None,
             self._excluded_types(),
             self.search_text or None,
+            accounting=self.filter_accounting,
         )
         rows: List[Tuple[str, str, str, str, str, bool]] = []
         for unit in units:

@@ -88,6 +88,16 @@ def list_page_content() -> rx.Component:
                 value=ListUnitsReportState.filter_catalog_id,
                 on_change=ListUnitsReportState.on_change_filter_catalog,
             ),
+            rx.select.root(
+                rx.select.trigger(placeholder="Усі", width="14em", flex_shrink="0"),
+                rx.select.content(
+                    rx.select.item("Усі", value=ALL),
+                    rx.select.item("Включені в облік", value="included"),
+                    rx.select.item("Поза обліком", value="excluded"),
+                ),
+                value=ListUnitsReportState.filter_accounting,
+                on_change=ListUnitsReportState.on_change_filter_accounting,
+            ),
             width="100%",
             spacing="3",
             align="center",

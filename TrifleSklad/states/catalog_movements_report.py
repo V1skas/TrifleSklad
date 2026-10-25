@@ -127,6 +127,7 @@ class CatalogMovementsReportState(AppState):
     filter_destination_owner: str = ""
     date_from: str = ""
     date_to: str = ""
+    filter_accounting: str = ALL
     exclude_canceled: bool = False
     selected_movement_types: List[int] = []
 
@@ -181,6 +182,7 @@ class CatalogMovementsReportState(AppState):
             category_id=int(self.filter_category) if self.filter_category else None,
             search=self.search_text or None,
             movement_types=movement_types,
+            accounting=self.filter_accounting,
         )
         self._all_pages, catalog_rows = MovementDAO.get_catalog_movement_summary_paginated(
             page=self._current_page,
@@ -196,6 +198,7 @@ class CatalogMovementsReportState(AppState):
             category_id=int(self.filter_category) if self.filter_category else None,
             search=self.search_text or None,
             movement_types=movement_types,
+            accounting=self.filter_accounting,
         )
 
         catalog_ids = [r[0] for r in catalog_rows]
@@ -208,6 +211,7 @@ class CatalogMovementsReportState(AppState):
             incoming_owner=self.filter_incoming_owner or None,
             destination_owner=self.filter_destination_owner or None,
             movement_types=movement_types,
+            accounting=self.filter_accounting,
         )
         prices = MovementDAO.get_catalog_admission_prices(catalog_ids)
 
@@ -350,6 +354,7 @@ class CatalogMovementsReportState(AppState):
             self.filter_destination_owner = ""
             self.date_from = ""
             self.date_to = ""
+            self.filter_accounting = ALL
             self.exclude_canceled = False
             self.selected_movement_types = []
             self.search_incoming_storage = ""
@@ -457,6 +462,12 @@ class CatalogMovementsReportState(AppState):
         self.search_destination_storage = value
 
     @rx.event
+    def on_change_accounting(self, value: str):
+        self.filter_accounting = value
+        self._current_page = 1
+        self._reload()
+
+    @rx.event
     def reset_filters(self):
         self.search_text = ""
         self.filter_category = ""
@@ -466,6 +477,7 @@ class CatalogMovementsReportState(AppState):
         self.filter_destination_owner = ""
         self.date_from = ""
         self.date_to = ""
+        self.filter_accounting = ALL
         self.exclude_canceled = False
         self.selected_movement_types = []
         self.search_incoming_storage = ""
@@ -518,6 +530,7 @@ class CatalogMovementsReportState(AppState):
             incoming_owner=self.filter_incoming_owner or None,
             destination_owner=self.filter_destination_owner or None,
             movement_types=movement_types,
+            accounting=self.filter_accounting,
         )
         cat_stats = stats_dict.get(catalog_id, {})
 
@@ -577,6 +590,7 @@ class CatalogMovementsReportState(AppState):
             destination_owner=self.filter_destination_owner or None,
             exclude_canceled=self.exclude_canceled,
             movement_types=movement_types,
+            accounting=self.filter_accounting,
         )
         self._dialog_all_pages, lines = MovementDAO.get_movements_by_catalog(
             catalog_id,
@@ -591,6 +605,7 @@ class CatalogMovementsReportState(AppState):
             destination_owner=self.filter_destination_owner or None,
             exclude_canceled=self.exclude_canceled,
             movement_types=movement_types,
+            accounting=self.filter_accounting,
         )
 
         rows: List[Tuple[str, str, str, str, str, str, str, str, str]] = []
@@ -683,6 +698,7 @@ class CatalogMovementsReportState(AppState):
             destination_owner=self.filter_destination_owner or None,
             exclude_canceled=self.exclude_canceled,
             movement_types=self.selected_movement_types or None,
+            accounting=self.filter_accounting,
         )
 
         output = io.StringIO()
@@ -726,6 +742,7 @@ class CatalogMovementsReportState(AppState):
             category_id=int(self.filter_category) if self.filter_category else None,
             search=self.search_text or None,
             movement_types=self.selected_movement_types or None,
+            accounting=self.filter_accounting,
         )
 
         output = io.StringIO()
