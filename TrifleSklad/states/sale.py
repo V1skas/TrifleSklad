@@ -33,6 +33,14 @@ from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
 from TrifleSklad.states.movement_cancel_mixin import CancelWithReasonMixin
 from TrifleSklad.states.movement_edit_mixin import FullEditMixin
+from TrifleSklad.states.request import (
+    UnitDetailRow,
+    build_unit_detail_row,
+    build_units_badge_label,
+    format_request_position_qty_with_units,
+    format_request_qty,
+    prefill_movement_from_request,
+)
 from TrifleSklad.utils.clock import now_local
 
 
@@ -311,6 +319,8 @@ class AddSaleState(LookupCreatorsMixin, AppState):
     list_requests: List[Tuple[str, str]] = []
     selected_request_id: str = ""
     request_positions: List[Tuple[str, str]] = []
+    request_positions_data: List[Tuple[int, str, str, str, bool, List[UnitDetailRow]]] = []
+    expanded_request_positions: Dict[int, bool] = {}
 
     _products_movement_list_state: Optional[ProductsMovementListState] = None
 
@@ -369,7 +379,26 @@ class AddSaleState(LookupCreatorsMixin, AppState):
 
     @rx.var
     def has_request_positions(self) -> bool:
-        return len(self.request_positions) > 0
+        return len(self.request_positions_data) > 0
+
+    @rx.event
+    def toggle_request_position_expand(self, catalog_id: int):
+        self.expanded_request_positions[catalog_id] = not self.expanded_request_positions.get(
+            catalog_id, False
+        )
+
+    @rx.var
+    def request_position_rows(
+        self,
+    ) -> List[Tuple[int, str, str, str, bool, bool, List[UnitDetailRow]]]:
+        result = []
+        for p in self.request_positions_data:
+            cid, title, qty_label, badge, has_units, detail_rows = p
+            is_expanded = self.expanded_request_positions.get(cid, False)
+            result.append(
+                (cid, title, qty_label, badge, has_units, is_expanded, detail_rows)
+            )
+        return result
 
     def _after_create_storage(self, new_id: int):
         self._load_list_storages()
@@ -403,6 +432,8 @@ class AddSaleState(LookupCreatorsMixin, AppState):
         self.client_info = ""
         self.selected_request_id = ""
         self.request_positions = []
+        self.request_positions_data = []
+        self.expanded_request_positions = {}
 
         self.id_incoming_storage = keep["id_incoming_storage"]
         self.id_incoming_owner = keep["id_incoming_owner"]
@@ -443,6 +474,8 @@ class AddSaleState(LookupCreatorsMixin, AppState):
         self.client_info = ""
         self.selected_request_id = ""
         self.request_positions = []
+        self.request_positions_data = []
+        self.expanded_request_positions = {}
 
         self._load_list_storages()
         self._load_list_owners()
@@ -493,12 +526,16 @@ class AddSaleState(LookupCreatorsMixin, AppState):
     @rx.event
     def on_change_request(self, value: str):
         self.selected_request_id = value
+        self.expanded_request_positions = {}
         if value == "":
             self.request_positions = []
+            self.request_positions_data = []
             return
         request = RequestDAO.get_by_id_with_relationships(int(value))
         if request is None:
             self.selected_request_id = ""
+            self.request_positions = []
+            self.request_positions_data = []
             yield rx.toast.error("Заявку не знайдено!")
             return
         if request.comment:
@@ -506,10 +543,34 @@ class AddSaleState(LookupCreatorsMixin, AppState):
         self.request_positions = [
             (
                 pc.product.title,
-                format_request_qty(pc.count, pc.part_amount, pc.product.unit),
+                format_request_position_qty_with_units(pc),
             )
             for pc in request.products_catalog
         ]
+        self.request_positions_data = [
+            (
+                pc.id_product_catalog,
+                pc.product.title,
+                format_request_qty(pc.count, pc.part_amount, pc.product.unit),
+                build_units_badge_label([
+                    build_unit_detail_row(u, pc.product)
+                    for u in sorted(pc.products or [], key=lambda p: p.id or 0)
+                ]),
+                len(pc.products or []) > 0,
+                [
+                    build_unit_detail_row(u, pc.product)
+                    for u in sorted(pc.products or [], key=lambda p: p.id or 0)
+                ],
+            )
+            for pc in request.products_catalog
+        ]
+        storage_id, owner_id = prefill_movement_from_request(
+            request, self._products_movement_list_state
+        )
+        if storage_id is not None:
+            self.id_incoming_storage = str(storage_id)
+        if owner_id is not None:
+            self.id_incoming_owner = str(owner_id)
 
     @rx.event
     def on_change_search_name_incoming_storage(self, value: str):

@@ -24,6 +24,7 @@ from TrifleSklad.views.auth import require_login
 from TrifleSklad.views.templates import controls, full_edit
 from TrifleSklad.views.templates.history import history_block
 from TrifleSklad.views.templates.layouts import field_row, header_subpage, page_wrapper, titled_section
+from TrifleSklad.views.request import request_positions_table
 
 
 def _table_row(item: Tuple[int, Issue]) -> rx.Component:
@@ -133,9 +134,10 @@ def _request_picker() -> rx.Component:
                 AddIssueState.has_request_positions,
                 rx.vstack(
                     rx.text("Потрібно за заявкою:", weight="bold", size="2"),
-                    rx.foreach(
-                        AddIssueState.request_positions,
-                        lambda p: rx.text(f"• {p[0]} — {p[1]}", size="2"),
+                    request_positions_table(
+                        AddIssueState.request_position_rows,
+                        AddIssueState.toggle_request_position_expand,
+                        qty_col_title="Потрібно",
                     ),
                     spacing="1",
                     align="stretch",

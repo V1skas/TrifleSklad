@@ -59,7 +59,12 @@ def request_position_title(position, session: Session) -> str:
 
 
 def request_position_label(position, session: Session) -> str:
-    catalog_id, count, part = position
+    catalog_id, count, part = position[0], position[1], position[2]
+    unit_ids = position[3] if len(position) > 3 and position[3] else ()
     catalog = ProductCatalogDao.get_by_id(catalog_id, session, with_del=True)
     unit = catalog.unit if catalog is not None else ""
-    return format_request_qty(count, part, unit)
+    base = format_request_qty(count, part, unit)
+    if unit_ids:
+        units_str = ", ".join(f"id:{uid}" for uid in unit_ids)
+        return f"{base} [{units_str}]"
+    return base

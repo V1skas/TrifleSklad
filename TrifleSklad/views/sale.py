@@ -33,6 +33,7 @@ from TrifleSklad.views.templates.layouts import (
     page_wrapper,
     titled_section,
 )
+from TrifleSklad.views.request import request_positions_table
 
 
 def _table_row(item: Tuple[int, Sale]) -> rx.Component:
@@ -138,9 +139,10 @@ def _request_picker() -> rx.Component:
                 AddSaleState.has_request_positions,
                 rx.vstack(
                     rx.text("Потрібно за заявкою:", weight="bold", size="2"),
-                    rx.foreach(
-                        AddSaleState.request_positions,
-                        lambda p: rx.text(f"• {p[0]} — {p[1]}", size="2"),
+                    request_positions_table(
+                        AddSaleState.request_position_rows,
+                        AddSaleState.toggle_request_position_expand,
+                        qty_col_title="Потрібно",
                     ),
                     spacing="1",
                     align="stretch",

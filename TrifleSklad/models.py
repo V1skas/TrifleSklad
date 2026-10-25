@@ -446,6 +446,15 @@ class Request(rx.Model, table=True):
     products_catalog: Optional[List['RequestProductsCatalog']] = Relationship()
 
 
+class RequestProducts(rx.Model, table=True):
+    __tablename__ = "requests_products"
+
+    id: ClassVar[None] = None
+    # Table columns
+    id_request_product: int = Field(primary_key=True, foreign_key="requests_products_catalog.id")
+    id_product: int = Field(primary_key=True, foreign_key="products.id")
+
+
 class RequestProductsCatalog(rx.Model, table=True):
     __tablename__ = "requests_products_catalog"
 
@@ -461,3 +470,4 @@ class RequestProductsCatalog(rx.Model, table=True):
 
     # Relationship
     product: Optional['ProductCatalog'] = Relationship()
+    products: Optional[List[Product]] = Relationship(link_model=RequestProducts)

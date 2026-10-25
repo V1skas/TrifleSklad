@@ -46,7 +46,7 @@ from TrifleSklad.audit.labels import (
     snapshot_position_lines,
     snapshot_unit_rows,
 )
-from TrifleSklad.declared import MovementsStatus, MovementsType, RequestStatus, sale_line_cost
+from TrifleSklad.declared import MovementsStatus, MovementsType, RequestStatus, StorageType, sale_line_cost
 from TrifleSklad.models import (
     Admission,
     ClientIssue,
@@ -61,6 +61,7 @@ from TrifleSklad.models import (
     ProductCatalog,
     ProductCategory,
     Request,
+    RequestProducts,
     RequestProductsCatalog,
     Sale,
     SaleReturn,
@@ -1247,6 +1248,42 @@ class ProductDAO:
         with rx.session() as session:
             products = session.exec(statement).all()
 
+            if len(products) > 0:
+                session.expunge_all()
+            return list(products)
+
+    @classmethod
+    def get_available_on_warehouses_by_catalog(
+        cls, catalog_id: int, include_ids: Optional[List[int]] = None
+    ) -> List[Product]:
+        """Одиниці ТМЦ заданої позиції каталогу, що зараз активно лежать на складах
+        (StorageType.WAREHOUSE, Product.is_deleted == False), для вибору конкретного
+        ТМЦ у заявці. Якщо передано `include_ids`, відповідні одиниці включаються
+        незалежно від поточного стану/місця (для редагування позиції заявки)."""
+        warehouse_cond = and_(
+            Product.is_deleted == False,
+            Storage.is_deleted == False,
+            Storage.type == StorageType.WAREHOUSE,
+        )
+        if include_ids:
+            cond = or_(warehouse_cond, Product.id.in_(include_ids))
+        else:
+            cond = warehouse_cond
+
+        statement = (
+            select(Product)
+            .options(
+                joinedload(Product.product_catalog),
+                joinedload(Product.storage),
+                joinedload(Product.owner),
+            )
+            .join(Storage, Storage.id == Product.id_storage)
+            .where(Product.id_product_catalog == catalog_id)
+            .where(cond)
+            .order_by(Product.id.asc())
+        )
+        with rx.session() as session:
+            products = session.exec(statement).all()
             if len(products) > 0:
                 session.expunge_all()
             return list(products)
@@ -5494,8 +5531,13 @@ class RequestDAO:
             .options(
                 joinedload(Request.responsible),
                 joinedload(Request.destination_storage),
-                selectinload(Request.products_catalog).joinedload(
-                    RequestProductsCatalog.product
+                selectinload(Request.products_catalog).options(
+                    joinedload(RequestProductsCatalog.product),
+                    selectinload(RequestProductsCatalog.products).options(
+                        joinedload(Product.product_catalog),
+                        joinedload(Product.storage),
+                        joinedload(Product.owner),
+                    ),
                 ),
             )
             .where(Request.is_deleted == False)
@@ -5520,8 +5562,13 @@ class RequestDAO:
                 joinedload(Request.responsible),
                 joinedload(Request.destination_storage),
                 joinedload(Request.movement),
-                selectinload(Request.products_catalog).joinedload(
-                    RequestProductsCatalog.product
+                selectinload(Request.products_catalog).options(
+                    joinedload(RequestProductsCatalog.product),
+                    selectinload(RequestProductsCatalog.products).options(
+                        joinedload(Product.product_catalog),
+                        joinedload(Product.storage),
+                        joinedload(Product.owner),
+                    ),
                 ),
             )
             .where(Request.id == id)
@@ -5535,17 +5582,67 @@ class RequestDAO:
             return request
 
     @classmethod
-    def add_one(cls, request: Request, actor_login: str) -> tuple[bool, str, int]:
+    def _validate_concrete_units_single_source(
+        cls, session, all_unit_ids: List[int]
+    ) -> Optional[str]:
+        """Перевіряє, що всі конкретні одиниці ТМЦ у заявці належать одному
+        складу та одному власнику (оскільки рух формується лише з одного складу
+        та одного власника)."""
+        unique_ids = sorted(set(all_unit_ids))
+        if len(unique_ids) <= 1:
+            return None
+        rows = session.exec(
+            select(Product.id_storage, Product.id_owner).where(
+                Product.id.in_(unique_ids)
+            )
+        ).all()
+        pairs = {(r[0], r[1]) for r in rows}
+        if len(pairs) > 1:
+            return "Усі конкретні одиниці ТМЦ у заявці мають бути з одного складу та одного власника!"
+        return None
+
+    @classmethod
+    def add_one(
+        cls,
+        request: Request,
+        actor_login: str,
+        position_units: Optional[Dict[int, List[int]]] = None,
+    ) -> tuple[bool, str, int]:
         try:
             with rx.session() as session:
                 session.expire_on_commit = False
+
+                units_by_catalog = position_units or {}
+                all_uids = [
+                    uid for uids in units_by_catalog.values() for uid in (uids or [])
+                ]
+                err = cls._validate_concrete_units_single_source(session, all_uids)
+                if err is not None:
+                    return False, err, -1
+
                 session.add(request)
                 session.flush()
 
-                new_positions = [
-                    (rpc.id_product_catalog, rpc.count, rpc.part_amount)
-                    for rpc in (request.products_catalog or [])
-                ]
+                new_positions = []
+                for rpc in (request.products_catalog or []):
+                    unit_ids = sorted(set(units_by_catalog.get(rpc.id_product_catalog, [])))
+                    for uid in unit_ids:
+                        session.add(
+                            RequestProducts(
+                                id_request_product=rpc.id,
+                                id_product=uid,
+                            )
+                        )
+                    new_positions.append(
+                        (
+                            rpc.id_product_catalog,
+                            rpc.count,
+                            rpc.part_amount,
+                            tuple(unit_ids),
+                        )
+                    )
+                session.flush()
+
                 position_lines = diff_position_lines(
                     None, new_positions, session,
                     key=lambda x: x[0], title=request_position_title, label=request_position_label,
@@ -5588,25 +5685,75 @@ class RequestDAO:
 
                 position_lines: List = []
                 if "positions" in form_data:
+                    all_new_uids = [
+                        uid
+                        for pos in form_data["positions"]
+                        if len(pos) > 3 and pos[3]
+                        for uid in pos[3]
+                    ]
+                    err = cls._validate_concrete_units_single_source(session, all_new_uids)
+                    if err is not None:
+                        return False, err, -1
+
                     old_rows = session.exec(
                         select(RequestProductsCatalog).where(
                             RequestProductsCatalog.id_request == request.id
                         )
                     ).all()
-                    old_positions = [(r.id_product_catalog, r.count, r.part_amount) for r in old_rows]
+                    old_rpc_ids = [r.id for r in old_rows if r.id is not None]
+                    old_links_by_rpc: Dict[int, List[int]] = {}
+                    if old_rpc_ids:
+                        old_links = session.exec(
+                            select(RequestProducts).where(
+                                RequestProducts.id_request_product.in_(old_rpc_ids)
+                            )
+                        ).all()
+                        for link in old_links:
+                            old_links_by_rpc.setdefault(link.id_request_product, []).append(
+                                link.id_product
+                            )
+                            session.delete(link)
+                        session.flush()
+
+                    old_positions = [
+                        (
+                            r.id_product_catalog,
+                            r.count,
+                            r.part_amount,
+                            tuple(sorted(old_links_by_rpc.get(r.id, []))),
+                        )
+                        for r in old_rows
+                    ]
                     for old in old_rows:
                         session.delete(old)
-                    for catalog_id, count, part in form_data["positions"]:
-                        session.add(
-                            RequestProductsCatalog(
-                                id_request=request.id,
-                                id_product_catalog=catalog_id,
-                                count=count,
-                                part_amount=(part or None),
-                            )
+                    session.flush()
+
+                    normalized_new_positions = []
+                    for pos in form_data["positions"]:
+                        catalog_id, count, part = pos[0], pos[1], pos[2]
+                        unit_ids = sorted(set(pos[3])) if len(pos) > 3 and pos[3] else []
+                        rpc = RequestProductsCatalog(
+                            id_request=request.id,
+                            id_product_catalog=catalog_id,
+                            count=count,
+                            part_amount=(part or None),
                         )
+                        session.add(rpc)
+                        session.flush()
+                        for uid in unit_ids:
+                            session.add(
+                                RequestProducts(
+                                    id_request_product=rpc.id,
+                                    id_product=uid,
+                                )
+                            )
+                        normalized_new_positions.append(
+                            (catalog_id, count, (part or None), tuple(unit_ids))
+                        )
+                    session.flush()
+
                     position_lines = diff_position_lines(
-                        old_positions, form_data["positions"], session,
+                        old_positions, normalized_new_positions, session,
                         key=lambda x: x[0], title=request_position_title, label=request_position_label,
                     )
 
