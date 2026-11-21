@@ -8,6 +8,7 @@ from TrifleSklad.dao_legacy import MovementDAO, ProductCatalogDAO, ProductDAO
 from TrifleSklad.declared import format_amount, movements_status_list, movements_type_list
 from TrifleSklad.models import Product
 from TrifleSklad.movement.list_mixin import ALL, SCROLL_TOP_SCRIPT
+from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.app import AppState
 
 
@@ -117,6 +118,7 @@ class ListUnitsReportState(AppState):
 
         self.in_progress = True
         self.sort_specs = list(self.DEFAULT_SORT_SPECS)
+        self._limit = SettingsService.get_int("default_page_size")
         self._current_page = 1
         self.search_str = None
         self.filter_catalog_id = ALL

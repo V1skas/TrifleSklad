@@ -6,8 +6,8 @@ import reflex as rx
 
 from TrifleSklad.dao.auth_token import AuthTokenDao
 from TrifleSklad.dao.user import UserDao
-from TrifleSklad.declared import SESSION_TIMEOUT_MINUTES
 from TrifleSklad.models import AuthToken, User
+from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.utils import generations
 from TrifleSklad.utils.clock import now_local
 
@@ -21,7 +21,8 @@ def generate_password_hash(password: str, salt: str) -> str:
 
 class AuthService:
     def _compute_expiry(self):
-        return now_local() + timedelta(minutes=SESSION_TIMEOUT_MINUTES)
+        timeout_minutes = SettingsService.get_int("session_timeout_minutes")
+        return now_local() + timedelta(minutes=timeout_minutes)
 
     def get_auth_token(self, cache_token: str) -> Optional[AuthToken]:
         """Повертає валідний (не протермінований) токен і продовжує його

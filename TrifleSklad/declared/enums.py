@@ -1,14 +1,7 @@
 from typing import Dict, List, Optional, Tuple
 
-# Скільки днів після дати руху дозволене ПОВНЕ редагування (шапка + перелік
-# одиниць ТМЦ) — за наявності права <prefix>:edit_full і відсутності пізніших
-# рухів із тими ж одиницями (див. services/movement_edit.py).
+# Значення за замовчуванням для глобальних налаштувань (див. declared/settings.py).
 MOVEMENT_FULL_EDIT_WINDOW_DAYS = 30
-
-# Тривалість ковзного вікна сесії (хвилини): скільки часу токен лишається
-# дійсним після останньої активності (продовжується при кожному require_auth,
-# див. services/auth.py). Поки константа; перенести в key/value-налаштування
-# (blueprint §9.8) — опціональна пост-фаза.
 SESSION_TIMEOUT_MINUTES = 60
 
 class MovementsType:

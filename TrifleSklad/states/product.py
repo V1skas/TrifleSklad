@@ -9,6 +9,7 @@ from TrifleSklad.models import ProductCatalog, ProductCategory
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.product_catalog import ProductCatalogService
 from TrifleSklad.services.product_category import ProductCategoryService
+from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
 from TrifleSklad.states.list_filter_mixin import SearchFilterMixin
@@ -135,6 +136,7 @@ class ListProductsState(SearchFilterMixin, AppState):
             return
         try:
             self.in_progress = True
+            self._limit_items = SettingsService.get_int("default_page_size")
             self._current_page = 1
             self.is_filter_open = False
             self.search_str = None

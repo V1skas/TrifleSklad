@@ -36,6 +36,7 @@ from TrifleSklad.models import (
     RequestProductsCatalog,
 )
 from TrifleSklad.movement.products.backend import ProductsMovementListState
+from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
 from TrifleSklad.utils.clock import now_local
@@ -272,6 +273,7 @@ class ListRequestsState(AppState):
             yield guard
             return
         self.can_see_all = self.has_permission(ActionEnum.REQUESTS_LIST)
+        self._limit = SettingsService.get_int("default_page_size")
         self._current_page = 1
         self.is_filter_open = False
         self.selected_statuses = [RequestStatus.NEW]

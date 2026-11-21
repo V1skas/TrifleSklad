@@ -15,6 +15,7 @@ from TrifleSklad.declared import (
 )
 from TrifleSklad.movement.list_mixin import SCROLL_TOP_SCRIPT
 from TrifleSklad.services.product_catalog import ProductCatalogService
+from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.utils.clock import now_local
 
@@ -341,6 +342,13 @@ class CatalogMovementsReportState(AppState):
             return
 
         self.in_progress = True
+        new_limit = SettingsService.get_int("default_page_size")
+        if self._limit != new_limit:
+            self._limit = new_limit
+            self._current_page = 1
+        if self._dialog_limit != new_limit:
+            self._dialog_limit = new_limit
+            self._dialog_current_page = 1
         self._load_filter_options()
 
         if not self._initialized:

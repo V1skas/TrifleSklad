@@ -24,6 +24,8 @@ ADMIN_USERS_VIEW_ID = "/admin/users/view/"
 ADMIN_USERS_EDIT_ID = "/admin/users/edit/"
 ADMIN_USERS_ADD = "/admin/users/add/"
 
+ADMIN_SETTINGS = "/admin/settings/"
+
 CATALOG_TAB = "/catalog/[tab]/"
 CATALOG_TAB_PAGE = "/catalog/[tab]/[page]/"
 CATALOG_TAB_PAGE_ID = "/catalog/[tab]/[page]/[id]/"

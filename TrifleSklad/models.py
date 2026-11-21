@@ -491,3 +491,17 @@ class RequestProductsCatalog(rx.Model, table=True):
     # Relationship
     product: Optional['ProductCatalog'] = Relationship()
     products: Optional[List[Product]] = Relationship(link_model=RequestProducts)
+
+
+class SystemSetting(rx.Model, table=True):
+    __tablename__ = "system_settings" # type: ignore
+
+    id: ClassVar[None] = None
+    # Table columns
+    key: str = Field(primary_key=True, max_length=128)
+    value: str = Field(default="", sa_column=Column("value", Text, nullable=False))
+    updated_at: Optional[datetime] = Field(
+        default_factory=now_local,
+        sa_column=Column("updated_at", DateTime, nullable=True),
+    )
+    updated_by: Optional[str] = Field(default=None, foreign_key="users.login", nullable=True)

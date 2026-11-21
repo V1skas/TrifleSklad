@@ -10,6 +10,7 @@ from TrifleSklad.dao_legacy import (
     StorageDAO,
 )
 from TrifleSklad.declared import StorageType, movements_status_list
+from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.utils.clock import now_local
 
 # Сентинел «без фільтра» для select-ів (Radix забороняє порожнє value у item).
@@ -228,6 +229,10 @@ class MovementListFilterMixin(rx.State, mixin=True):
         завжди (щоб підхопити нові записи), а значення фільтрів скидаються лише
         при ПЕРШОМУ вході в розділ у межах сесії — повернення з детального
         перегляду (повторний монтаж) зберігає фільтр."""
+        new_limit = SettingsService.get_int("default_page_size")
+        if self._limit != new_limit:
+            self._limit = new_limit
+            self._current_page = 1
         self._load_filter_options()
         self._load_section_filter_options()
         if not self._filters_initialized:

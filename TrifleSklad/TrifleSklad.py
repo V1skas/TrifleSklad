@@ -90,6 +90,8 @@ from TrifleSklad.states.user import (
     ViewUserState,
 )
 from TrifleSklad.views import user as user_views
+from TrifleSklad.states.setting import SettingsState
+from TrifleSklad.views import setting as setting_views
 from TrifleSklad.states.profile import ProfileState
 from TrifleSklad.views import profile as profile_views
 from TrifleSklad.states.write_off import (
@@ -210,6 +212,7 @@ app.add_page(user_views.list_page, route=routes.ADMIN_USERS, on_load=ListUserSta
 app.add_page(user_views.add_page, route=routes.ADMIN_USERS_ADD, on_load=AddUserState.on_load)
 app.add_page(user_views.edit_page, route=routes.ADMIN_USERS_EDIT_ID + "[id]", on_load=EditUserState.on_load)
 app.add_page(user_views.view_page, route=routes.ADMIN_USERS_VIEW_ID + "[id]", on_load=ViewUserState.on_load)
+app.add_page(setting_views.settings_page, route=routes.ADMIN_SETTINGS, on_load=SettingsState.on_load)
 
 # Каталог повністю переїхав на постраничну реєстрацію (dao/service/state/view
 # на кожну сутність) — табовий диспетчер /catalog/[tab]/... більше не потрібен.

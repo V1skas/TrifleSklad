@@ -176,6 +176,9 @@ class Action(StrEnum):
     REPORTS_UNITS = ("reports:units", "Звіт «Одиниці ТМЦ»", "Дозволяє переглядати перелік і деталі окремих одиниць ТМЦ")
     REPORTS_CATALOG_MOVEMENTS = ("reports:catalog_movements", "Звіт «Рух по каталогу ТМЦ»", "Дозволяє переглядати звіт про рухи в розрізі позицій каталогу ТМЦ")
 
+    SETTINGS_VIEW = ("settings:view", "Перегляд глобальних налаштувань", "Дозволяє переглядати глобальні налаштування системи")
+    SETTINGS_EDIT = ("settings:edit", "Редагування глобальних налаштувань", "Дозволяє змінювати глобальні налаштування системи")
+
     def __new__(cls, code: str, title: str, description: str):
         obj = str.__new__(cls, code)
         obj._value_ = code

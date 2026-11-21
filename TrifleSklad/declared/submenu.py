@@ -25,6 +25,12 @@ MAIN: List[MenuItem] = [
         MenuItem("Співробітники", "users", routes.ADMIN_WORKERS, required_action=Actions.WORKERS_LIST),
         MenuItem("Ролі", "key-round", routes.ADMIN_ROLES, required_action=Actions.ROLES_LIST),
         MenuItem("Користувачі", "user-cog", routes.ADMIN_USERS, required_action=Actions.USERS_LIST),
+        MenuItem(
+            "Налаштування",
+            "settings",
+            routes.ADMIN_SETTINGS,
+            required_any=[Actions.SETTINGS_VIEW, Actions.SETTINGS_EDIT],
+        ),
     ]),
     MenuItem("Каталог", "book-marked", routes.CATALOG, children=[
         MenuItem("Категорії ТМЦ", "tags", routes.CATALOG_CATEGORIES, required_action=Actions.CATEGORIES_LIST),

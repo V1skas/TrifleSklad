@@ -20,7 +20,7 @@ from TrifleSklad.audit.labels import (
 from TrifleSklad.dao.movement import MovementDao
 from TrifleSklad.dao.product import ProductDao
 from TrifleSklad.dao.user import UserDao
-from TrifleSklad.declared import MOVEMENT_FULL_EDIT_WINDOW_DAYS, MovementsStatus, MovementsType
+from TrifleSklad.declared import MovementsStatus, MovementsType
 from TrifleSklad.models import (
     Admission,
     ClientIssue,
@@ -33,6 +33,7 @@ from TrifleSklad.models import (
 )
 from TrifleSklad.services import movement_posting
 from TrifleSklad.services.errors import ServiceError
+from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.utils.clock import now_local
 
 # УВАГА: у транзакційному шляху цього модуля заборонені мутуючі виклики з
@@ -130,11 +131,12 @@ class MovementEditService:
         except (TypeError, ValueError):
             return Editability(False, "bad_date", "Некоректна дата руху — повне редагування недоступне.")
         days = (now_local().date() - movement_date).days
-        if days > MOVEMENT_FULL_EDIT_WINDOW_DAYS:
+        window_days = SettingsService.get_int("movement_full_edit_window_days")
+        if days > window_days:
             return Editability(
                 False,
                 "window_expired",
-                f"Минув строк повного редагування ({MOVEMENT_FULL_EDIT_WINDOW_DAYS} дн. від дати руху).",
+                f"Минув строк повного редагування ({window_days} дн. від дати руху).",
             )
 
         unit_ids = MovementDao.get_unit_ids(session, movement.id)

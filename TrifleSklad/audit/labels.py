@@ -20,6 +20,7 @@ from TrifleSklad.declared import (
     request_status_list,
     storage_type_list,
 )
+from TrifleSklad.services.setting import SettingsService
 
 ACTION_LABELS = {"create": "Створення", "update": "Редагування", "delete": "Видалення"}
 
@@ -198,7 +199,7 @@ def diff_unit_lines(
     added = [unit for unit_id, unit in new_by_id.items() if unit_id not in old_by_id]
     removed = [unit for unit_id, unit in old_by_id.items() if unit_id not in new_by_id]
 
-    if len(added) + len(removed) > UNIT_LINES_LIMIT:
+    if len(added) + len(removed) > SettingsService.get_int("audit_unit_lines_limit"):
         result: List[LineChange] = []
         if added:
             result.append(LineChange(kind="added", title="Одиниці ТМЦ", new=f"{len(added)} шт."))

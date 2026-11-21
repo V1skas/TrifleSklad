@@ -5,6 +5,7 @@ import reflex as rx
 from TrifleSklad.dao_legacy import ProductCatalogDAO, ProductDAO
 from TrifleSklad.declared import format_amount
 from TrifleSklad.models import Product
+from TrifleSklad.services.setting import SettingsService
 
 
 # Сентинел «без вибору» для select-ів (Radix забороняє порожнє value у item).
@@ -348,6 +349,7 @@ class ProductsSelectorState(rx.State):
         self._load_catalog_meta()
         self._load_catalog_totals()
 
+        self._limit = SettingsService.get_int("selector_page_size")
         self._offset = 0
         self.has_more = False
         self._load_page(reset=True)
