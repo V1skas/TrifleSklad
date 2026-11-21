@@ -1,4 +1,4 @@
-from typing import List, Optional, Tuple
+from typing import ClassVar, Dict, List, Optional, Tuple
 
 import reflex as rx
 
@@ -18,6 +18,30 @@ class ListUnitsReportState(AppState):
     list_catalog: List[Tuple[str, str]] = []
     search_str: Optional[str] = None
     filter_catalog_id: str = ALL
+    filter_accounting: str = ALL
+
+    DEFAULT_SORT_SPECS: ClassVar[List[Tuple[str, str]]] = [("id", "desc")]
+    sort_specs: List[Tuple[str, str]] = [("id", "desc")]
+
+    @rx.var
+    def sort_directions(self) -> Dict[str, str]:
+        return {col: direction for col, direction in self.sort_specs}
+
+    @rx.var
+    def sort_indices(self) -> Dict[str, int]:
+        return {col: i + 1 for i, (col, _) in enumerate(self.sort_specs)}
+
+    @rx.var
+    def has_multiple_sorts(self) -> bool:
+        return len(self.sort_specs) > 1
+
+    @rx.var
+    def sort_by(self) -> str:
+        return self.sort_specs[0][0] if self.sort_specs else "id"
+
+    @rx.var
+    def sort_dir(self) -> str:
+        return self.sort_specs[0][1] if self.sort_specs else "desc"
 
     _current_page: int = 1
     _all_pages: int = 1
@@ -32,13 +56,19 @@ class ListUnitsReportState(AppState):
         return None
 
     def _load_list(self):
-        count_items = ProductDAO.get_units_count(self.search_str, self._catalog_filter())
+        count_items = ProductDAO.get_units_count(
+            self.search_str, self._catalog_filter(), accounting=self.filter_accounting
+        )
         self._all_pages, self.items = ProductDAO.get_units_paginated(
             page=self._current_page,
             limit=self._limit,
             count_items=count_items,
             search=self.search_str,
             catalog_id=self._catalog_filter(),
+            sort_by=self.sort_by,
+            sort_dir=self.sort_dir,
+            sort_specs=self.sort_specs,
+            accounting=self.filter_accounting,
         )
 
     @rx.var
@@ -58,6 +88,27 @@ class ListUnitsReportState(AppState):
         return self.search_str if self.search_str is not None else ""
 
     @rx.event
+    def toggle_sort(self, column: str):
+        specs = list(self.sort_specs)
+        default = list(self.DEFAULT_SORT_SPECS)
+        if specs == default and (not default or column != default[0][0]):
+            self.sort_specs = [(column, "asc")]
+        else:
+            col_idx = next((i for i, (c, _) in enumerate(specs) if c == column), None)
+            if col_idx is None:
+                specs.append((column, "asc"))
+            else:
+                current_dir = specs[col_idx][1]
+                if current_dir == "asc":
+                    specs[col_idx] = (column, "desc")
+                else:
+                    specs.pop(col_idx)
+            self.sort_specs = specs if specs else list(default)
+        self._current_page = 1
+        self._load_list()
+        return rx.call_script(SCROLL_TOP_SCRIPT)
+
+    @rx.event
     def on_load(self):
         guard = self.access_guard(Action.REPORTS_UNITS)
         if guard is not None:
@@ -65,9 +116,11 @@ class ListUnitsReportState(AppState):
             return
 
         self.in_progress = True
+        self.sort_specs = list(self.DEFAULT_SORT_SPECS)
         self._current_page = 1
         self.search_str = None
         self.filter_catalog_id = ALL
+        self.filter_accounting = ALL
         self._load_catalog_options()
         self._load_list()
         self.in_progress = False
@@ -82,6 +135,12 @@ class ListUnitsReportState(AppState):
     @rx.event
     def on_change_filter_catalog(self, value: str):
         self.filter_catalog_id = value
+        self._current_page = 1
+        self._load_list()
+
+    @rx.event
+    def on_change_filter_accounting(self, value: str):
+        self.filter_accounting = value
         self._current_page = 1
         self._load_list()
 

@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 
 from sqlmodel import Session, select
 
@@ -23,10 +23,21 @@ def record_action(session: Session, actor_login: str, record_id, action: BaseAud
     )
 
 
-def get_audit_history(session: Session, table_name: str, record_id) -> List[AuditLog]:
+def get_audit_history(
+    session: Session,
+    table_name: str,
+    record_id,
+    *,
+    limit: Optional[int] = None,
+    offset: int = 0,
+) -> List[AuditLog]:
     statement = (
         select(AuditLog)
         .where(AuditLog.table_name == table_name, AuditLog.record_id == str(record_id))
         .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
     )
-    return session.exec(statement).all()
+    if offset > 0:
+        statement = statement.offset(offset)
+    if limit is not None:
+        statement = statement.limit(limit)
+    return list(session.exec(statement).all())

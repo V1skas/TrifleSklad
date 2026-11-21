@@ -1,6 +1,7 @@
 import reflex as rx
 
 from TrifleSklad import routes
+from TrifleSklad.movement.list_components import sortable_column_header
 from TrifleSklad.states.stock_report import ALL, StockReportState
 from TrifleSklad.views.auth import require_login
 from TrifleSklad.views.templates.layouts import header_subpage, page_wrapper
@@ -77,6 +78,21 @@ def _filter_card() -> rx.Component:
                     StockReportState.list_owners,
                     StockReportState.on_change_owner,
                 ),
+                controls.filter_group(
+                    "Бухгалтерський облік",
+                    rx.select.root(
+                        rx.select.trigger(placeholder="Усі", width="100%"),
+                        rx.select.content(
+                            rx.select.item("Усі", value=ALL),
+                            rx.select.item("Включені в облік", value="included"),
+                            rx.select.item("Поза обліком", value="excluded"),
+                            width="100%",
+                        ),
+                        value=StockReportState.filter_accounting,
+                        on_change=StockReportState.on_change_accounting,
+                        width="100%",
+                    ),
+                ),
             ),
             controls.filter_group(
                 "Виключити місця",
@@ -134,7 +150,7 @@ def _units_dialog() -> rx.Component:
                                 ),
                                 width="1%", white_space="nowrap",
                             ),
-                            on_click=rx.redirect(f"{routes.REPORTS_UNITS_VIEW_ID}{unit[0]}"),
+                            on_click=StockReportState.open_unit_view(unit[0]),
                             cursor="pointer",
                             _hover={"background_color": rx.color("accent", 3)},
                         ),
@@ -156,14 +172,23 @@ def _units_dialog() -> rx.Component:
     )
 
 
+def _header(label: str, column: str, **props) -> rx.Component:
+    return sortable_column_header(
+        label,
+        column,
+        StockReportState,
+        **props,
+    )
+
+
 def _table() -> rx.Component:
     return rx.table.root(
         rx.table.header(
             rx.table.row(
-                rx.table.column_header_cell("Назва позиції", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Одиниця виміру", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Загальна кількість", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Одиниць", color=rx.color("accent", 2), width="1%", white_space="nowrap"),
+                _header("Назва позиції", "title"),
+                _header("Одиниця виміру", "unit"),
+                _header("Загальна кількість", "total_count"),
+                _header("Одиниць", "units_count", width="1%", white_space="nowrap"),
             ),
             background_color=rx.color("accent", 9),
         ),
@@ -194,7 +219,6 @@ def page_content() -> rx.Component:
             _table(),
             rx.center(rx.text("ТМЦ не знайдено", color="gray"), width="100%", padding="2em"),
         ),
-        _units_dialog(),
         spacing="4",
         width="100%",
     )
@@ -204,6 +228,9 @@ def page_content() -> rx.Component:
 def page() -> rx.Component:
     return page_wrapper(
         header_subpage("Звіти/Наявність ТМЦ", width="100%"),
-        rx.skeleton(page_content(), loading=StockReportState.in_progress, height="100%"),
+        rx.fragment(
+            rx.skeleton(page_content(), loading=StockReportState.in_progress, height="100%"),
+            _units_dialog(),
+        ),
         on_mount=StockReportState.on_load,
     )

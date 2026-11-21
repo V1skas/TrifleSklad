@@ -1,11 +1,11 @@
 from collections import OrderedDict
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import reflex as rx
 import math
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import aliased, joinedload, selectinload
 from sqlmodel import select, func, or_, and_, update
 
 from TrifleSklad.audit import record_action
@@ -46,7 +46,7 @@ from TrifleSklad.audit.labels import (
     snapshot_position_lines,
     snapshot_unit_rows,
 )
-from TrifleSklad.declared import MovementsStatus, MovementsType, RequestStatus, sale_line_cost
+from TrifleSklad.declared import MovementsStatus, MovementsType, RequestStatus, StorageType, sale_line_cost
 from TrifleSklad.models import (
     Admission,
     ClientIssue,
@@ -61,6 +61,7 @@ from TrifleSklad.models import (
     ProductCatalog,
     ProductCategory,
     Request,
+    RequestProducts,
     RequestProductsCatalog,
     Sale,
     SaleReturn,
@@ -516,7 +517,7 @@ class ProductCatalogDAO:
     @classmethod
     def get_count_with_search(cls, search_str: Optional[str] = None, category_id: Optional[str] = None) -> int:
         if search_str is not None and search_str.strip():
-            condition = ProductCatalog.title.ilike(f"%{search_str.strip()}%")
+            condition = func.lower(ProductCatalog.title).like(f"%{search_str.strip().lower()}%")
         else:
             condition = True
 
@@ -532,7 +533,7 @@ class ProductCatalogDAO:
     @classmethod
     def get_all_with_relationships_by_page(cls, page: int = 1, count_items: int = 0, limit: int = 20, search_str: Optional[str] = None, category_id: Optional[str] = None) -> tuple[int, List[ProductCatalog]]:
         if search_str is not None and search_str.strip():
-            condition = ProductCatalog.title.ilike(f"%{search_str.strip()}%")
+            condition = func.lower(ProductCatalog.title).like(f"%{search_str.strip().lower()}%")
         else:
             condition = True
 
@@ -1252,6 +1253,42 @@ class ProductDAO:
             return list(products)
 
     @classmethod
+    def get_available_on_warehouses_by_catalog(
+        cls, catalog_id: int, include_ids: Optional[List[int]] = None
+    ) -> List[Product]:
+        """Одиниці ТМЦ заданої позиції каталогу, що зараз активно лежать на складах
+        (StorageType.WAREHOUSE, Product.is_deleted == False), для вибору конкретного
+        ТМЦ у заявці. Якщо передано `include_ids`, відповідні одиниці включаються
+        незалежно від поточного стану/місця (для редагування позиції заявки)."""
+        warehouse_cond = and_(
+            Product.is_deleted == False,
+            Storage.is_deleted == False,
+            Storage.type == StorageType.WAREHOUSE,
+        )
+        if include_ids:
+            cond = or_(warehouse_cond, Product.id.in_(include_ids))
+        else:
+            cond = warehouse_cond
+
+        statement = (
+            select(Product)
+            .options(
+                joinedload(Product.product_catalog),
+                joinedload(Product.storage),
+                joinedload(Product.owner),
+            )
+            .join(Storage, Storage.id == Product.id_storage)
+            .where(Product.id_product_catalog == catalog_id)
+            .where(cond)
+            .order_by(Product.id.asc())
+        )
+        with rx.session() as session:
+            products = session.exec(statement).all()
+            if len(products) > 0:
+                session.expunge_all()
+            return list(products)
+
+    @classmethod
     def get_filtered_paginated_by_owner_storage(
         cls,
         owner_id: int,
@@ -1822,6 +1859,10 @@ class ProductDAO:
         exclude_types: Optional[List[int]] = None,
         category_id: Optional[int] = None,
         search: Optional[str] = None,
+        sort_by: str = "title",
+        sort_dir: str = "asc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
+        accounting: str = "all",
     ) -> List[tuple]:
         """Звіт «Наявність ТМЦ»: позиції каталогу, що зараз лежать на місцях
         зберігання, із сумарною кількістю та числом одиниць. Фільтри —
@@ -1854,7 +1895,6 @@ class ProductDAO:
                 ProductCatalog.capacity,
                 ProductCatalog.no_fixed_capacity,
             )
-            .order_by(ProductCatalog.title)
         )
         if catalog_id is not None:
             statement = statement.where(ProductCatalog.id == catalog_id)
@@ -1868,6 +1908,10 @@ class ProductDAO:
             statement = statement.where(Product.id_owner == owner_id)
         if exclude_types:
             statement = statement.where(Storage.type.not_in(exclude_types))
+        if accounting == "included":
+            statement = statement.where(Product.excluded_from_accounting == False)
+        elif accounting == "excluded":
+            statement = statement.where(Product.excluded_from_accounting == True)
         if search:
             term = search.strip()
             if term:
@@ -1879,6 +1923,25 @@ class ProductDAO:
                 if term.isdigit():
                     conditions.append(Product.id == int(term))
                 statement = statement.where(or_(*conditions))
+
+        total_count_expr = func.coalesce(func.sum(Product.count), 0)
+        units_count_expr = func.count(Product.id)
+        sort_map = {
+            "title": func.lower(ProductCatalog.title),
+            "unit": func.lower(func.coalesce(ProductCatalog.unit, "")),
+            "total_count": total_count_expr,
+            "units_count": units_count_expr,
+        }
+        statement = _apply_order_by(
+            statement,
+            sort_map,
+            sort_specs=sort_specs,
+            tie_breaker_col=ProductCatalog.id,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+            default_col="title",
+            default_dir="asc",
+        )
 
         with rx.session() as session:
             rows = session.exec(statement).all()
@@ -1904,6 +1967,7 @@ class ProductDAO:
         owner_id: Optional[int] = None,
         exclude_types: Optional[List[int]] = None,
         search: Optional[str] = None,
+        accounting: str = "all",
     ) -> List[Product]:
         """Окремі одиниці ТМЦ для модалки звіту: всі живі одиниці позиції каталогу
         на місцях зберігання з тими ж фільтрами, що й у згрупованому звіті."""
@@ -1927,6 +1991,10 @@ class ProductDAO:
             statement = statement.where(Product.id_owner == owner_id)
         if exclude_types:
             statement = statement.where(Storage.type.not_in(exclude_types))
+        if accounting == "included":
+            statement = statement.where(Product.excluded_from_accounting == False)
+        elif accounting == "excluded":
+            statement = statement.where(Product.excluded_from_accounting == True)
         if search:
             term = search.strip()
             if term:
@@ -1943,6 +2011,437 @@ class ProductDAO:
             if len(products) > 0:
                 session.expunge_all()
             return list(products)
+
+    @classmethod
+    def _reconstruct_units_on_date(
+        cls,
+        session,
+        target_date: Optional[str] = None,
+        catalog_id: Optional[int] = None,
+        storage_id: Optional[int] = None,
+        exclude_types: Optional[List[int]] = None,
+        category_id: Optional[int] = None,
+        search: Optional[str] = None,
+        accounting: str = "all",
+    ) -> List[tuple]:
+        """Реконструює стан одиниць ТМЦ станом на кінець дати `target_date` (YYYY-MM-DD).
+
+        Повертає список кортежів:
+        (unit_id, serial_number, catalog_id, catalog_title, unit_measure,
+         divisible, storage_id, storage_title, amount_on_date)
+        для всіх одиниць, які існували та перебували на дозволених місцях
+        зберігання станом на `target_date`.
+        """
+        exclude_types = exclude_types or []
+
+        storage_stmt = select(Storage.id, Storage.title, Storage.type).where(
+            Storage.is_deleted == False
+        )
+        if storage_id is not None:
+            storage_stmt = storage_stmt.where(Storage.id == storage_id)
+        if exclude_types:
+            storage_stmt = storage_stmt.where(Storage.type.not_in(exclude_types))
+        storage_rows = session.exec(storage_stmt).all()
+        if not storage_rows:
+            return []
+        storages_by_id: Dict[int, str] = {row[0]: row[1] for row in storage_rows}
+
+        cat_stmt = select(
+            ProductCatalog.id,
+            ProductCatalog.title,
+            ProductCatalog.unit,
+            ProductCatalog.divisible,
+            ProductCatalog.uniq,
+        )
+        if catalog_id is not None:
+            cat_stmt = cat_stmt.where(ProductCatalog.id == catalog_id)
+        if category_id is not None:
+            cat_stmt = cat_stmt.where(
+                ProductCatalog.id_category.in_(
+                    ProductCategoryDAO.get_self_and_children_ids(category_id)
+                )
+            )
+        cat_rows = session.exec(cat_stmt).all()
+        if not cat_rows:
+            return []
+        catalogs_by_id = {
+            row[0]: (row[1], row[2], bool(row[3]), bool(row[4])) for row in cat_rows
+        }
+        eligible_catalog_ids = list(catalogs_by_id.keys())
+
+        prod_rows = session.exec(
+            select(
+                Product.id,
+                Product.serial_number,
+                Product.id_product_catalog,
+                Product.id_storage,
+                Product.id_parent,
+                Product.count,
+                Product.is_deleted,
+                Product.excluded_from_accounting,
+            ).where(Product.id_product_catalog.in_(eligible_catalog_ids))
+        ).all()
+        if not prod_rows:
+            return []
+
+        mov_rows = session.exec(
+            select(
+                MovementProducts.id_product,
+                Movement.id,
+                Movement.date,
+                Movement.type,
+                Movement.id_incoming_storage,
+                Movement.id_destination_storage,
+            )
+            .join(
+                MovementProductsCatalog,
+                MovementProductsCatalog.id == MovementProducts.id_movement_product,
+            )
+            .join(
+                Movement,
+                Movement.id == MovementProductsCatalog.id_movement,
+            )
+            .where(Movement.status != MovementsStatus.CANCELED)
+            .where(MovementProductsCatalog.id_product_catalog.in_(eligible_catalog_ids))
+            .order_by(Movement.date.asc(), Movement.id.asc())
+        ).all()
+
+        movements_by_unit: Dict[int, List[tuple]] = {}
+        for prod_id, mov_id, mov_date, mov_type, inc_st, dst_st in mov_rows:
+            movements_by_unit.setdefault(prod_id, []).append(
+                (mov_id, mov_date or "", mov_type, inc_st, dst_st)
+            )
+
+        count_by_id: Dict[int, float] = {}
+        parent_by_id: Dict[int, Optional[int]] = {}
+        children: Dict[int, List[int]] = {}
+        for uid, _sn, _cid, _sid, parent_id, count, is_del, _excluded in prod_rows:
+            parent_by_id[uid] = parent_id
+            if is_del and uid not in movements_by_unit:
+                continue
+            count_by_id[uid] = float(count or 0)
+            if parent_id is not None:
+                children.setdefault(parent_id, []).append(uid)
+
+        # Дата постачання (ADMISSION) для кожної одиниці (або її кореневого предка):
+        # одиниця фізично не може існувати на складі раніше свого постачання.
+        direct_adm_date: Dict[int, str] = {}
+        for uid, movs in movements_by_unit.items():
+            for _mid, mdate, mtype, _inc_st, _dst_st in movs:
+                if mtype == MovementsType.ADMISSION and mdate:
+                    if uid not in direct_adm_date or mdate < direct_adm_date[uid]:
+                        direct_adm_date[uid] = mdate
+
+        def get_adm_date(uid: int) -> Optional[str]:
+            curr: Optional[int] = uid
+            seen_anc: set[int] = set()
+            while curr is not None and curr not in seen_anc:
+                seen_anc.add(curr)
+                if curr in direct_adm_date:
+                    return direct_adm_date[curr]
+                curr = parent_by_id.get(curr)
+            return None
+
+        subtree_cache: Dict[int, float] = {}
+
+        def subtree(root: int) -> float:
+            if root in subtree_cache:
+                return subtree_cache[root]
+            total = 0.0
+            stack = [root]
+            seen: set[int] = set()
+            while stack:
+                current = stack.pop()
+                if current in seen:
+                    continue
+                seen.add(current)
+                total += count_by_id.get(current, 0.0)
+                stack.extend(children.get(current, ()))
+            subtree_cache[root] = total
+            return total
+
+        term = search.strip().lower() if search else ""
+        term_int = int(term) if (term and term.isdigit()) else None
+
+        active_units: List[tuple] = []
+        date_limit = target_date.strip() if target_date else ""
+
+        for uid, serial_number, cid, cur_storage_id, parent_id, count, is_del, excluded_from_acc in prod_rows:
+            if accounting == "included" and excluded_from_acc:
+                continue
+            if accounting == "excluded" and not excluded_from_acc:
+                continue
+            cat_info = catalogs_by_id.get(cid)
+            if cat_info is None:
+                continue
+            cat_title, cat_unit, divisible, uniq = cat_info
+
+            if term:
+                sn_lower = (serial_number or "").lower()
+                if (
+                    term not in cat_title.lower()
+                    and term not in sn_lower
+                    and (term_int is None or uid != term_int)
+                ):
+                    continue
+
+            u_movs = movements_by_unit.get(uid, [])
+
+            if not date_limit:
+                if is_del:
+                    continue
+                eff_storage_id = cur_storage_id
+                amount = float(count or 0) if divisible else 1.0
+            else:
+                adm_date = get_adm_date(uid)
+                if adm_date is not None and adm_date > date_limit:
+                    # Постачання цієї одиниці (або її батьківської бухти) відбулося пізніше target_date
+                    continue
+
+                movs_up_to = [m for m in u_movs if m[1] <= date_limit]
+                movs_up_to.sort(
+                    key=lambda m: (
+                        0 if m[2] == MovementsType.ADMISSION else 1,
+                        m[1],
+                        m[0],
+                    )
+                )
+                movs_after = [m for m in u_movs if m[1] > date_limit]
+
+                if movs_up_to:
+                    if not movs_after:
+                        if is_del:
+                            continue
+                        eff_storage_id = cur_storage_id
+                    else:
+                        _mid, _mdate, mtype, inc_st, dst_st = movs_up_to[-1]
+                        if mtype == MovementsType.ADMISSION:
+                            eff_storage_id = (
+                                dst_st
+                                if dst_st is not None
+                                else (inc_st if inc_st is not None else cur_storage_id)
+                            )
+                        elif mtype in (
+                            MovementsType.MOVEMENT,
+                            MovementsType.RETURN,
+                            MovementsType.SALE_RETURN,
+                        ):
+                            eff_storage_id = dst_st
+                        elif mtype in (MovementsType.ISSUE, MovementsType.CLIENT_ISSUE):
+                            if uniq:
+                                eff_storage_id = dst_st
+                            else:
+                                continue
+                        else:
+                            # WRITE_OFF, SALE
+                            continue
+                else:
+                    if parent_id is not None or adm_date is not None:
+                        # Дочірній осколок, відділений після target_date, або постачання після target_date
+                        continue
+                    if movs_after:
+                        first_after_type = movs_after[0][2]
+                        if first_after_type == MovementsType.ADMISSION:
+                            continue
+                        eff_storage_id = movs_after[0][3]
+                    else:
+                        if is_del:
+                            continue
+                        eff_storage_id = cur_storage_id
+
+                if divisible:
+                    amount = count_by_id.get(uid, 0.0)
+                    for child_id in children.get(uid, ()):
+                        child_movs = movements_by_unit.get(child_id)
+                        if child_movs and child_movs[0][1] > date_limit:
+                            amount += subtree(child_id)
+                else:
+                    amount = 1.0
+
+            if eff_storage_id is None or eff_storage_id not in storages_by_id:
+                continue
+            if amount <= 0:
+                continue
+
+            active_units.append(
+                (
+                    uid,
+                    serial_number or "",
+                    cid,
+                    cat_title,
+                    cat_unit,
+                    divisible,
+                    eff_storage_id,
+                    storages_by_id[eff_storage_id],
+                    amount,
+                )
+            )
+
+        return active_units
+
+    @classmethod
+    def get_stock_on_date_grouped(
+        cls,
+        target_date: Optional[str] = None,
+        storage_id: Optional[int] = None,
+        exclude_types: Optional[List[int]] = None,
+        category_id: Optional[int] = None,
+        search: Optional[str] = None,
+        sort_by: str = "title",
+        sort_dir: str = "asc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
+        accounting: str = "all",
+    ) -> List[tuple]:
+        """Звіт «Наявність ТМЦ на дату»: згруповані за позиціями каталогу залишки
+        станом на `target_date`.
+        Повертає список кортежів:
+        (catalog_id, title, unit, total_count, units_count, divisible),
+        відсортований за назвою позиції каталогу."""
+        with rx.session() as session:
+            active_units = cls._reconstruct_units_on_date(
+                session,
+                target_date=target_date,
+                storage_id=storage_id,
+                exclude_types=exclude_types,
+                category_id=category_id,
+                search=search,
+                accounting=accounting,
+            )
+            grouped: Dict[int, list] = {}
+            for (
+                _uid,
+                _sn,
+                cid,
+                cat_title,
+                cat_unit,
+                divisible,
+                _sid,
+                _stitle,
+                amount,
+            ) in active_units:
+                entry = grouped.get(cid)
+                if entry is None:
+                    grouped[cid] = [cat_title, cat_unit, amount, 1, divisible]
+                else:
+                    entry[2] += amount
+                    entry[3] += 1
+
+            result = [
+                (cid, data[0], data[1], data[2], data[3], data[4])
+                for cid, data in grouped.items()
+            ]
+            if not sort_specs and sort_by:
+                sort_specs = [(sort_by, sort_dir or "asc")]
+
+            if sort_specs:
+                for col_name, direction in reversed(sort_specs):
+                    reverse = (direction or "asc").lower() == "desc"
+                    if col_name == "units_count":
+                        result.sort(key=lambda r: r[4], reverse=reverse)
+                    elif col_name == "total_count":
+                        result.sort(
+                            key=lambda r: float(r[3]) if r[5] else float(r[4]),
+                            reverse=reverse,
+                        )
+                    elif col_name == "unit":
+                        result.sort(key=lambda r: (r[2] or "").lower(), reverse=reverse)
+                    else:
+                        result.sort(key=lambda r: (r[1] or "").lower(), reverse=reverse)
+            else:
+                result.sort(key=lambda r: (r[1] or "").lower())
+            return result
+
+    @classmethod
+    def get_stock_on_date_by_storage(
+        cls,
+        target_date: Optional[str] = None,
+        catalog_id: Optional[int] = None,
+        storage_id: Optional[int] = None,
+        exclude_types: Optional[List[int]] = None,
+        category_id: Optional[int] = None,
+        search: Optional[str] = None,
+        accounting: str = "all",
+    ) -> List[tuple]:
+        """Розбивка наявності ТМЦ станом на `target_date` за місцями зберігання.
+        Повертає список кортежів:
+        (catalog_id, catalog_title, unit, divisible, storage_id, storage_title, total_count, units_count),
+        відсортований за назвою каталогу та назвою складу."""
+        with rx.session() as session:
+            active_units = cls._reconstruct_units_on_date(
+                session,
+                target_date=target_date,
+                catalog_id=catalog_id,
+                storage_id=storage_id,
+                exclude_types=exclude_types,
+                category_id=category_id,
+                search=search,
+                accounting=accounting,
+            )
+            grouped: Dict[Tuple[int, int], list] = {}
+            for (
+                _uid,
+                _sn,
+                cid,
+                cat_title,
+                cat_unit,
+                divisible,
+                sid,
+                stitle,
+                amount,
+            ) in active_units:
+                key = (cid, sid)
+                entry = grouped.get(key)
+                if entry is None:
+                    grouped[key] = [cat_title, cat_unit, divisible, stitle, amount, 1]
+                else:
+                    entry[4] += amount
+                    entry[5] += 1
+
+            result = [
+                (cid, data[0], data[1], data[2], sid, data[3], data[4], data[5])
+                for (cid, sid), data in grouped.items()
+            ]
+            result.sort(key=lambda r: ((r[1] or "").lower(), (r[5] or "").lower()))
+            return result
+
+    @classmethod
+    def get_stock_on_date_units(
+        cls,
+        target_date: Optional[str],
+        catalog_id: int,
+        storage_id: int,
+        search: Optional[str] = None,
+        accounting: str = "all",
+    ) -> List[tuple]:
+        """Перелік конкретних одиниць обраного ТМЦ на обраному складі станом на `target_date`.
+        Повертає список кортежів:
+        (unit_id, serial_number, amount_on_date, unit_measure, divisible),
+        відсортований за ID одиниці."""
+        with rx.session() as session:
+            active_units = cls._reconstruct_units_on_date(
+                session,
+                target_date=target_date,
+                catalog_id=catalog_id,
+                storage_id=storage_id,
+                search=search,
+                accounting=accounting,
+            )
+            result = [
+                (uid, sn, amount, cat_unit, divisible)
+                for (
+                    uid,
+                    sn,
+                    _cid,
+                    _cat_title,
+                    cat_unit,
+                    divisible,
+                    _sid,
+                    _stitle,
+                    amount,
+                ) in active_units
+            ]
+            result.sort(key=lambda r: r[0])
+            return result
 
     @classmethod
     def get_by_id_with_relationships(cls, id: int) -> Optional[Product]:
@@ -2014,7 +2513,10 @@ class ProductDAO:
 
     @classmethod
     def get_units_count(
-        cls, search: Optional[str] = None, catalog_id: Optional[int] = None
+        cls,
+        search: Optional[str] = None,
+        catalog_id: Optional[int] = None,
+        accounting: str = "all",
     ) -> int:
         """Кількість живих одиниць ТМЦ для пагінації переліку одиниць.
         search — за назвою каталогу / серійним номером / id."""
@@ -2025,6 +2527,10 @@ class ProductDAO:
         )
         if catalog_id is not None:
             statement = statement.where(Product.id_product_catalog == catalog_id)
+        if accounting == "included":
+            statement = statement.where(Product.excluded_from_accounting == False)
+        elif accounting == "excluded":
+            statement = statement.where(Product.excluded_from_accounting == True)
         if search is not None and search.strip():
             term = search.strip()
             like = f"%{term.lower()}%"
@@ -2047,15 +2553,21 @@ class ProductDAO:
         count_items: int = 0,
         search: Optional[str] = None,
         catalog_id: Optional[int] = None,
+        sort_by: str = "id",
+        sort_dir: str = "desc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
+        accounting: str = "all",
     ) -> tuple[int, List[Product]]:
         """Сторінка живих одиниць ТМЦ (із каталогом/місцем/власником) для переліку
-        одиниць у звіті. Сортування — за id (новіші зверху)."""
+        одиниць у звіті."""
         total_pages = max(1, math.ceil(count_items / limit))
         skip = (max(1, page) - 1) * limit
 
         statement = (
             select(Product)
             .join(ProductCatalog, Product.id_product_catalog == ProductCatalog.id)
+            .outerjoin(Storage, Product.id_storage == Storage.id)
+            .outerjoin(Owner, Product.id_owner == Owner.id)
             .options(
                 joinedload(Product.product_catalog),
                 joinedload(Product.storage),
@@ -2065,6 +2577,10 @@ class ProductDAO:
         )
         if catalog_id is not None:
             statement = statement.where(Product.id_product_catalog == catalog_id)
+        if accounting == "included":
+            statement = statement.where(Product.excluded_from_accounting == False)
+        elif accounting == "excluded":
+            statement = statement.where(Product.excluded_from_accounting == True)
         if search is not None and search.strip():
             term = search.strip()
             like = f"%{term.lower()}%"
@@ -2076,7 +2592,25 @@ class ProductDAO:
                 conditions.append(Product.id == int(term))
             statement = statement.where(or_(*conditions))
 
-        statement = statement.order_by(Product.id.desc()).offset(skip).limit(limit)
+        sort_map = {
+            "id": Product.id,
+            "title": func.lower(ProductCatalog.title),
+            "serial_number": func.lower(func.coalesce(Product.serial_number, "")),
+            "count": Product.count,
+            "storage": func.lower(func.coalesce(Storage.title, "")),
+            "owner": func.lower(func.coalesce(Owner.title, "")),
+            "excluded": Product.excluded_from_accounting,
+        }
+        statement = _apply_order_by(
+            statement,
+            sort_map,
+            sort_specs=sort_specs,
+            tie_breaker_col=Product.id,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+            default_col="id",
+            default_dir="desc",
+        ).offset(skip).limit(limit)
 
         with rx.session() as session:
             items = session.exec(statement).all()
@@ -2104,6 +2638,29 @@ class ProductDAO:
             return False, f"Ошибка: {str(e)}"
         except Exception as e:
             return False, f"Ошибка: {str(e)}"
+
+
+class CatalogMovementLine(NamedTuple):
+    """Рядок діалогу/експорту звіту «Рух по каталогу ТМЦ» — одна позиція руху."""
+
+    movement: Movement
+    # Фізичних одиниць ТМЦ у позиції.
+    units: int
+    # Обсяг в одиницях виміру на момент руху (для неподільного = units).
+    amount: float
+    # Базова ціна позиції (MovementProductsCatalog.price) за одиницю ТМЦ.
+    price: float
+    # Загальна вартість позиції — лише для постачання, інакше None.
+    line_cost: Optional[float]
+    # Постачальник (лише для постачання).
+    supplier_title: Optional[str]
+    # Отримувач-особа: працівник (видача/видача клієнту) або клієнт (продаж).
+    recipient: Optional[str]
+    # Відправник-особа: клієнт вихідного продажу (повернення продажу).
+    sender: Optional[str]
+    # Назва та подільність позиції каталогу (використовуються у зведеному експорті).
+    catalog_title: Optional[str] = None
+    catalog_divisible: bool = False
 
 
 def movement_filter_conditions(
@@ -2169,6 +2726,42 @@ def _reconcile_catalog_instances(movement: Movement) -> None:
             pc.product = seen[pid]
         else:
             seen[pid] = pc.product
+
+
+def _apply_order_by(
+    statement,
+    sort_map: dict,
+    sort_specs: Optional[List[Tuple[str, str]]] = None,
+    tie_breaker_col = None,
+    sort_by: Optional[str] = None,
+    sort_dir: Optional[str] = None,
+    default_col: str = "id",
+    default_dir: str = "desc",
+):
+    clauses = []
+    if not sort_specs and sort_by:
+        sort_specs = [(sort_by, sort_dir or default_dir)]
+
+    if sort_specs:
+        for col_name, direction in sort_specs:
+            if col_name in sort_map:
+                expr = sort_map[col_name]
+                dir_lower = (direction or "asc").lower()
+                order_clause = expr.asc() if dir_lower == "asc" else expr.desc()
+                clauses.append(order_clause)
+
+    if not clauses:
+        default_expr = sort_map.get(default_col, tie_breaker_col)
+        if default_expr is not None:
+            order_clause = default_expr.asc() if default_dir.lower() == "asc" else default_expr.desc()
+            clauses.append(order_clause)
+
+    if tie_breaker_col is not None:
+        has_id_spec = bool(sort_specs and any(c == "id" for c, _ in sort_specs))
+        if not has_id_spec:
+            clauses.append(tie_breaker_col.desc())
+
+    return statement.order_by(*clauses)
 
 
 class MovementDAO:
@@ -2252,6 +2845,9 @@ class MovementDAO:
         incoming_owner: Optional[str] = None,
         destination_owner: Optional[str] = None,
         catalog_ids: Optional[List[int]] = None,
+        sort_by: str = "id",
+        sort_dir: str = "desc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
     ) -> tuple[int, List[Movement]]:
         """Сторінкований перелік рухів одного типу з фільтром за датою/статусами,
         складом/власником та позиціями каталогу. Дата — рядок ISO 'YYYY-MM-DD'."""
@@ -2265,6 +2861,11 @@ class MovementDAO:
         for cond in conditions:
             count_stmt = count_stmt.where(cond)
 
+        inc_storage = aliased(Storage)
+        dst_storage = aliased(Storage)
+        inc_owner = aliased(Owner)
+        dst_owner = aliased(Owner)
+
         with rx.session() as session:
             total = session.exec(count_stmt).one()
             total_pages = max(1, math.ceil(total / limit))
@@ -2272,6 +2873,10 @@ class MovementDAO:
 
             statement = (
                 select(Movement)
+                .outerjoin(inc_storage, Movement.id_incoming_storage == inc_storage.id)
+                .outerjoin(dst_storage, Movement.id_destination_storage == dst_storage.id)
+                .outerjoin(inc_owner, Movement.id_incoming_owner == inc_owner.id)
+                .outerjoin(dst_owner, Movement.id_destination_owner == dst_owner.id)
                 .options(
                     joinedload(Movement.incoming_storage),
                     joinedload(Movement.incoming_owner),
@@ -2282,7 +2887,26 @@ class MovementDAO:
             )
             for cond in conditions:
                 statement = statement.where(cond)
-            statement = statement.order_by(Movement.id.desc()).offset(skip).limit(limit)
+
+            sort_map = {
+                "id": Movement.id,
+                "date": Movement.date,
+                "incoming_storage": func.lower(func.coalesce(inc_storage.title, "")),
+                "incoming_owner": func.lower(func.coalesce(inc_owner.title, "")),
+                "destination_storage": func.lower(func.coalesce(dst_storage.title, "")),
+                "destination_owner": func.lower(func.coalesce(dst_owner.title, "")),
+                "status": Movement.status,
+            }
+            statement = _apply_order_by(
+                statement,
+                sort_map,
+                sort_specs=sort_specs,
+                tie_breaker_col=Movement.id,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+                default_col="id",
+                default_dir="desc",
+            ).offset(skip).limit(limit)
 
             movements = session.exec(statement).all()
             if len(movements) > 0:
@@ -2523,11 +3147,13 @@ class MovementDAO:
         exclude_canceled: bool = False,
         category_id: Optional[int] = None,
         search: Optional[str] = None,
+        movement_types: Optional[List[int]] = None,
+        accounting: str = "all",
     ) -> list:
         """Спільні умови фільтрації для звіту «Рух по каталогу ТМЦ»: рухові
         критерії (дата/склад/власник відправлення й призначення) через
-        movement_filter_conditions + виключення скасованих + категорія позиції
-        каталогу (з підкатегоріями) + пошук за назвою позиції."""
+        movement_filter_conditions + виключення скасованих + типи руху +
+        категорія позиції каталогу (з підкатегоріями) + пошук за назвою позиції."""
         conditions = movement_filter_conditions(
             date_from,
             date_to,
@@ -2539,6 +3165,8 @@ class MovementDAO:
         )
         if exclude_canceled:
             conditions.append(Movement.status != MovementsStatus.CANCELED)
+        if movement_types:
+            conditions.append(Movement.type.in_(movement_types))
         if category_id is not None:
             conditions.append(
                 ProductCatalog.id_category.in_(
@@ -2549,6 +3177,26 @@ class MovementDAO:
             term = search.strip()
             if term:
                 conditions.append(func.lower(ProductCatalog.title).like(f"%{term.lower()}%"))
+        if accounting == "included":
+            conditions.append(
+                select(MovementProducts.id_product)
+                .join(Product, Product.id == MovementProducts.id_product)
+                .where(
+                    MovementProducts.id_movement_product == MovementProductsCatalog.id,
+                    Product.excluded_from_accounting == False,
+                )
+                .exists()
+            )
+        elif accounting == "excluded":
+            conditions.append(
+                select(MovementProducts.id_product)
+                .join(Product, Product.id == MovementProducts.id_product)
+                .where(
+                    MovementProducts.id_movement_product == MovementProductsCatalog.id,
+                    Product.excluded_from_accounting == True,
+                )
+                .exists()
+            )
         return conditions
 
     @classmethod
@@ -2563,12 +3211,15 @@ class MovementDAO:
         exclude_canceled: bool = False,
         category_id: Optional[int] = None,
         search: Optional[str] = None,
+        movement_types: Optional[List[int]] = None,
+        accounting: str = "all",
     ) -> int:
         """Кількість РІЗНИХ позицій каталогу, що мають ≥1 рух під фільтром —
         для пагінації звіту «Рух по каталогу ТМЦ»."""
         conditions = cls._catalog_summary_conditions(
             date_from, date_to, incoming_storage, destination_storage,
-            incoming_owner, destination_owner, exclude_canceled, category_id, search,
+            incoming_owner, destination_owner, exclude_canceled, category_id,
+            search, movement_types, accounting,
         )
         statement = (
             select(func.count(func.distinct(ProductCatalog.id)))
@@ -2599,16 +3250,19 @@ class MovementDAO:
         exclude_canceled: bool = False,
         category_id: Optional[int] = None,
         search: Optional[str] = None,
+        movement_types: Optional[List[int]] = None,
+        accounting: str = "all",
     ) -> tuple[int, List[tuple]]:
         """Сторінка позицій каталогу з кількістю рухів під фільтром. Повертає
-        (total_pages, [(catalog_id, title, unit, category_title, movement_count), ...]),
-        сортування за назвою позиції."""
+        (total_pages, [(catalog_id, title, unit, category_title, movement_count,
+        divisible, uniq), ...]), сортування за назвою позиції."""
         total_pages = max(1, math.ceil(count_items / limit))
         skip = (max(1, page) - 1) * limit
 
         conditions = cls._catalog_summary_conditions(
             date_from, date_to, incoming_storage, destination_storage,
-            incoming_owner, destination_owner, exclude_canceled, category_id, search,
+            incoming_owner, destination_owner, exclude_canceled, category_id,
+            search, movement_types, accounting,
         )
         statement = (
             select(
@@ -2617,6 +3271,8 @@ class MovementDAO:
                 ProductCatalog.unit,
                 ProductCategory.title,
                 func.count(func.distinct(Movement.id)),
+                ProductCatalog.divisible,
+                ProductCatalog.uniq,
             )
             .join(
                 MovementProductsCatalog,
@@ -2633,6 +3289,8 @@ class MovementDAO:
                 ProductCatalog.title,
                 ProductCatalog.unit,
                 ProductCategory.title,
+                ProductCatalog.divisible,
+                ProductCatalog.uniq,
             )
             .order_by(ProductCatalog.title)
             .offset(skip)
@@ -2642,9 +3300,191 @@ class MovementDAO:
         with rx.session() as session:
             rows = session.exec(statement).all()
             return total_pages, [
-                (row[0], row[1], row[2], row[3] or "—", int(row[4] or 0))
+                (
+                    row[0],
+                    row[1],
+                    row[2],
+                    row[3] or "—",
+                    int(row[4] or 0),
+                    bool(row[5]),
+                    bool(row[6]),
+                )
                 for row in rows
             ]
+
+    @classmethod
+    def _unit_amounts_at_movements(
+        cls,
+        session,
+        catalog_ids: List[int],
+        pairs: List[Tuple[int, int]],
+    ) -> Dict[Tuple[int, int], float]:
+        """Обсяг (в одиницях виміру) кожної одиниці ТМЦ НА МОМЕНТ руху —
+        {(movement_id, product_id): обсяг}.
+
+        `Product.count` — поточний залишок: після руху подільну одиницю могли
+        поділити, і її count зменшився. Поділ зберігає обсяг (батько −= x,
+        осколок = x; злиття — навпаки, осколок фізично видаляється), тому обсяг
+        на момент руху M = власний count + повні обсяги піддерев осколків,
+        відділених ПІСЛЯ M. Ознака «відділено після M» — перший рух осколка
+        має id > M (осколок породжується саме під рух). Осколки, відділені до
+        M, або без жодного руху — не враховуються. Для неподільного count = 1."""
+        if not pairs or not catalog_ids:
+            return {}
+
+        units = session.exec(
+            select(Product.id, Product.id_parent, Product.count).where(
+                Product.id_product_catalog.in_(catalog_ids)
+            )
+        ).all()
+        count_by_id: Dict[int, float] = {}
+        children: Dict[int, List[int]] = {}
+        for unit_id, parent_id, count in units:
+            count_by_id[unit_id] = float(count or 0)
+            if parent_id is not None:
+                children.setdefault(parent_id, []).append(unit_id)
+
+        first_rows = session.exec(
+            select(MovementProducts.id_product, func.min(MovementProductsCatalog.id_movement))
+            .join(
+                MovementProductsCatalog,
+                MovementProductsCatalog.id == MovementProducts.id_movement_product,
+            )
+            .where(MovementProductsCatalog.id_product_catalog.in_(catalog_ids))
+            .group_by(MovementProducts.id_product)
+        ).all()
+        first_movement = {product_id: movement_id for product_id, movement_id in first_rows}
+
+        subtree_cache: Dict[int, float] = {}
+
+        def subtree(root: int) -> float:
+            if root in subtree_cache:
+                return subtree_cache[root]
+            total = 0.0
+            stack = [root]
+            seen: set[int] = set()
+            while stack:
+                current = stack.pop()
+                if current in seen:
+                    continue
+                seen.add(current)
+                total += count_by_id.get(current, 0.0)
+                stack.extend(children.get(current, ()))
+            subtree_cache[root] = total
+            return total
+
+        result: Dict[Tuple[int, int], float] = {}
+        for movement_id, product_id in pairs:
+            amount = count_by_id.get(product_id, 0.0)
+            for child_id in children.get(product_id, ()):
+                child_first = first_movement.get(child_id)
+                if child_first is not None and child_first > movement_id:
+                    amount += subtree(child_id)
+            result[(movement_id, product_id)] = amount
+        return result
+
+    @classmethod
+    def get_catalog_movement_stats(
+        cls,
+        catalog_ids: List[int],
+        date_from: str = "",
+        date_to: str = "",
+        incoming_storage: Optional[str] = None,
+        destination_storage: Optional[str] = None,
+        incoming_owner: Optional[str] = None,
+        destination_owner: Optional[str] = None,
+        movement_types: Optional[List[int]] = None,
+        accounting: str = "all",
+    ) -> Dict[int, Dict[int, Tuple[int, float]]]:
+        """Статистика руху позицій каталогу під фільтром звіту «Рух по каталогу
+        ТМЦ»: {catalog_id: {тип_руху: (к-сть одиниць ТМЦ, обсяг в од. виміру)}}.
+        Скасовані рухи не враховуються ніколи (фактично не відбулися).
+        Обсяг — на момент руху (`_unit_amounts_at_movements`)."""
+        if not catalog_ids:
+            return {}
+        conditions = movement_filter_conditions(
+            date_from,
+            date_to,
+            None,
+            incoming_storage,
+            destination_storage,
+            incoming_owner,
+            destination_owner,
+        )
+        conditions.append(Movement.status != MovementsStatus.CANCELED)
+        if movement_types:
+            conditions.append(Movement.type.in_(movement_types))
+        statement = (
+            select(
+                MovementProductsCatalog.id_product_catalog,
+                Movement.id,
+                Movement.type,
+                MovementProducts.id_product,
+            )
+            .join(Movement, Movement.id == MovementProductsCatalog.id_movement)
+            .join(
+                MovementProducts,
+                MovementProducts.id_movement_product == MovementProductsCatalog.id,
+            )
+            .join(Product, Product.id == MovementProducts.id_product)
+            .where(MovementProductsCatalog.id_product_catalog.in_(catalog_ids))
+        )
+        if accounting == "included":
+            statement = statement.where(Product.excluded_from_accounting == False)
+        elif accounting == "excluded":
+            statement = statement.where(Product.excluded_from_accounting == True)
+        for cond in conditions:
+            statement = statement.where(cond)
+
+        with rx.session() as session:
+            links = session.exec(statement).all()
+            amounts = cls._unit_amounts_at_movements(
+                session,
+                catalog_ids,
+                [(movement_id, product_id) for _, movement_id, _, product_id in links],
+            )
+
+        stats: Dict[int, Dict[int, Tuple[int, float]]] = {}
+        for catalog_id, movement_id, movement_type, product_id in links:
+            per_type = stats.setdefault(catalog_id, {})
+            units, amount = per_type.get(movement_type, (0, 0.0))
+            per_type[movement_type] = (
+                units + 1,
+                amount + amounts.get((movement_id, product_id), 0.0),
+            )
+        return stats
+
+    @classmethod
+    def get_catalog_admission_prices(
+        cls, catalog_ids: List[int]
+    ) -> Dict[int, List[Tuple[float, str]]]:
+        """Ціни постачання позицій каталогу (базова ціна позиції за одиницю ТМЦ)
+        — {catalog_id: [(ціна, дата), ...]}, найсвіжіші першими. Скасовані
+        постачання не враховуються. Фільтри звіту НЕ застосовуються: остання
+        ціна/динаміка — властивість позиції каталогу, а не вибірки рухів."""
+        if not catalog_ids:
+            return {}
+        statement = (
+            select(
+                MovementProductsCatalog.id_product_catalog,
+                MovementProductsCatalog.price,
+                Movement.date,
+            )
+            .join(Movement, Movement.id == MovementProductsCatalog.id_movement)
+            .where(MovementProductsCatalog.id_product_catalog.in_(catalog_ids))
+            .where(Movement.type == MovementsType.ADMISSION)
+            .where(Movement.status != MovementsStatus.CANCELED)
+            .order_by(
+                Movement.date.desc(),
+                Movement.id.desc(),
+                MovementProductsCatalog.id.desc(),
+            )
+        )
+        result: Dict[int, List[Tuple[float, str]]] = {}
+        with rx.session() as session:
+            for catalog_id, price, date in session.exec(statement).all():
+                result.setdefault(catalog_id, []).append((float(price or 0), date))
+        return result
 
     @classmethod
     def _movements_by_catalog_conditions(
@@ -2656,9 +3496,11 @@ class MovementDAO:
         incoming_owner: Optional[str] = None,
         destination_owner: Optional[str] = None,
         exclude_canceled: bool = False,
+        movement_types: Optional[List[int]] = None,
+        accounting: str = "all",
     ) -> list:
         """Умови фільтрації рухів однієї позиції каталогу (діалог звіту «Рух по
-        каталогу ТМЦ»): рухові критерії + виключення скасованих."""
+        каталогу ТМЦ»): рухові критерії + виключення скасованих + типи руху."""
         conditions = movement_filter_conditions(
             date_from,
             date_to,
@@ -2670,6 +3512,28 @@ class MovementDAO:
         )
         if exclude_canceled:
             conditions.append(Movement.status != MovementsStatus.CANCELED)
+        if movement_types:
+            conditions.append(Movement.type.in_(movement_types))
+        if accounting == "included":
+            conditions.append(
+                select(MovementProducts.id_product)
+                .join(Product, Product.id == MovementProducts.id_product)
+                .where(
+                    MovementProducts.id_movement_product == MovementProductsCatalog.id,
+                    Product.excluded_from_accounting == False,
+                )
+                .exists()
+            )
+        elif accounting == "excluded":
+            conditions.append(
+                select(MovementProducts.id_product)
+                .join(Product, Product.id == MovementProducts.id_product)
+                .where(
+                    MovementProducts.id_movement_product == MovementProductsCatalog.id,
+                    Product.excluded_from_accounting == True,
+                )
+                .exists()
+            )
         return conditions
 
     @classmethod
@@ -2683,18 +3547,22 @@ class MovementDAO:
         incoming_owner: Optional[str] = None,
         destination_owner: Optional[str] = None,
         exclude_canceled: bool = False,
+        movement_types: Optional[List[int]] = None,
+        accounting: str = "all",
     ) -> int:
-        """Кількість рухів однієї позиції каталогу під фільтром — для пагінації
-        діалогу звіту «Рух по каталогу ТМЦ»."""
+        """Кількість позицій рухів однієї позиції каталогу під фільтром — для
+        пагінації діалогу звіту «Рух по каталогу ТМЦ» (узгоджено з рядками
+        `get_movements_by_catalog`)."""
         conditions = cls._movements_by_catalog_conditions(
             date_from, date_to, incoming_storage, destination_storage,
-            incoming_owner, destination_owner, exclude_canceled,
+            incoming_owner, destination_owner, exclude_canceled, movement_types,
+            accounting=accounting,
         )
         statement = (
-            select(func.count(func.distinct(Movement.id)))
+            select(func.count(MovementProductsCatalog.id))
             .join(
-                MovementProductsCatalog,
-                MovementProductsCatalog.id_movement == Movement.id,
+                Movement,
+                Movement.id == MovementProductsCatalog.id_movement,
             )
             .where(MovementProductsCatalog.id_product_catalog == catalog_id)
         )
@@ -2705,11 +3573,129 @@ class MovementDAO:
             return session.exec(statement).one()
 
     @classmethod
+    def _build_catalog_movement_lines(
+        cls, session, rows: list, accounting: str = "all"
+    ) -> List["CatalogMovementLine"]:
+        """Формує список `CatalogMovementLine` із рядків запиту вигляду
+        (Movement, pos_id, count, price, supplier_title, cat_id, cat_title,
+        cat_divisible, cat_no_fixed_capacity, cat_capacity)."""
+        if not rows:
+            return []
+
+        catalog_ids = list({row[5] for row in rows})
+        position_ids = [row[1] for row in rows]
+        movement_by_position = {row[1]: row[0].id for row in rows}
+        unit_query = (
+            select(
+                MovementProducts.id_movement_product,
+                Product.id,
+                Product.price,
+            )
+            .join(Product, Product.id == MovementProducts.id_product)
+            .where(MovementProducts.id_movement_product.in_(position_ids))
+        )
+        if accounting == "included":
+            unit_query = unit_query.where(Product.excluded_from_accounting == False)
+        elif accounting == "excluded":
+            unit_query = unit_query.where(Product.excluded_from_accounting == True)
+        unit_rows = session.exec(unit_query).all()
+        amounts = cls._unit_amounts_at_movements(
+            session,
+            catalog_ids,
+            [(movement_by_position[pos_id], unit_id) for pos_id, unit_id, _ in unit_rows],
+        )
+        units_by_position: Dict[int, List[Tuple[float, Optional[float]]]] = {}
+        for pos_id, unit_id, unit_price in unit_rows:
+            units_by_position.setdefault(pos_id, []).append(
+                (amounts.get((movement_by_position[pos_id], unit_id), 0.0), unit_price)
+            )
+
+        # Отримувач/відправник-особа: працівник видачі, клієнт продажу.
+        movement_ids = list({row[0].id for row in rows})
+        recipients: Dict[int, str] = {}
+        for model in (Issue, ClientIssue):
+            for movement_id, fio in session.exec(
+                select(model.id, Worker.fio)
+                .join(Worker, Worker.id == model.id_recipient)
+                .where(model.id.in_(movement_ids))
+            ).all():
+                recipients[movement_id] = fio
+        for movement_id, client_info in session.exec(
+            select(Sale.id, Sale.client_info).where(Sale.id.in_(movement_ids))
+        ).all():
+            if client_info:
+                recipients[movement_id] = client_info
+        senders: Dict[int, str] = {}
+        for movement_id, client_info in session.exec(
+            select(SaleReturn.id, Sale.client_info)
+            .join(Sale, Sale.id == SaleReturn.id_sale)
+            .where(SaleReturn.id.in_(movement_ids))
+        ).all():
+            if client_info:
+                senders[movement_id] = client_info
+
+        result: List[CatalogMovementLine] = []
+        for (
+            movement,
+            pos_id,
+            count,
+            price,
+            supplier_title,
+            _cat_id,
+            cat_title,
+            cat_divisible,
+            cat_no_fixed_capacity,
+            cat_capacity,
+        ) in rows:
+            units = units_by_position.get(pos_id, [])
+            if accounting != "all" and not units:
+                continue
+            divisible = bool(cat_divisible)
+            fixed_divisible = bool(
+                divisible and not cat_no_fixed_capacity and cat_capacity
+            )
+            capacity = float(cat_capacity) if fixed_divisible else 0.0
+            effective_units = len(units) if accounting != "all" else int(count or 0)
+            base_price = float(price or 0)
+            line_cost: Optional[float] = None
+            if movement.type == MovementsType.ADMISSION:
+                # Та сама логіка, що `_admission_unit_lines` у states/admission.py
+                # (ручна ціна одиниці — абсолютна; подільний з фікс. ємністю —
+                # пропорційно), але по обсягу НА МОМЕНТ постачання.
+                if not units:
+                    line_cost = effective_units * base_price
+                else:
+                    line_cost = 0.0
+                    for amount, unit_price in units:
+                        if unit_price is not None:
+                            line_cost += unit_price
+                        elif fixed_divisible:
+                            line_cost += base_price * amount / capacity
+                        else:
+                            line_cost += base_price
+                line_cost = round(line_cost, 2)
+            result.append(
+                CatalogMovementLine(
+                    movement=movement,
+                    units=effective_units,
+                    amount=sum(amount for amount, _ in units),
+                    price=base_price,
+                    line_cost=line_cost,
+                    supplier_title=supplier_title,
+                    recipient=recipients.get(movement.id),
+                    sender=senders.get(movement.id),
+                    catalog_title=cat_title,
+                    catalog_divisible=divisible,
+                )
+            )
+        return result
+
+    @classmethod
     def get_movements_by_catalog(
         cls,
         catalog_id: int,
         page: int = 1,
-        limit: int = 20,
+        limit: Optional[int] = 20,
         count_items: int = 0,
         date_from: str = "",
         date_to: str = "",
@@ -2718,25 +3704,45 @@ class MovementDAO:
         incoming_owner: Optional[str] = None,
         destination_owner: Optional[str] = None,
         exclude_canceled: bool = False,
-    ) -> tuple[int, List[tuple]]:
+        movement_types: Optional[List[int]] = None,
+        accounting: str = "all",
+    ) -> tuple[int, List["CatalogMovementLine"]]:
         """Сторінка рухів однієї позиції каталогу під фільтром, найсвіжіші зверху.
-        Один рядок = один рух (одна позиція каталогу дає один
-        MovementProductsCatalog на рух). Повертає (total_pages,
-        [(Movement, count_позиції, supplier_title|None), ...]) із підвантаженими
-        складами/власниками; supplier_title заповнено лише для постачання
-        (джерело = постачальник)."""
-        total_pages = max(1, math.ceil(count_items / limit))
-        skip = (max(1, page) - 1) * limit
+        Один рядок = одна позиція руху (зазвичай одна на рух; ТМЦ без фіксованої
+        ємності може бути доданий у постачання кількома позиціями). Повертає
+        (total_pages, [CatalogMovementLine, ...]) із підвантаженими
+        складами/власниками. `limit=None` — усі рядки без пагінації (експорт)."""
+        if limit:
+            total_pages = max(1, math.ceil(count_items / limit))
+            skip = (max(1, page) - 1) * limit
+        else:
+            total_pages, skip = 1, 0
 
         conditions = cls._movements_by_catalog_conditions(
             date_from, date_to, incoming_storage, destination_storage,
-            incoming_owner, destination_owner, exclude_canceled,
+            incoming_owner, destination_owner, exclude_canceled, movement_types,
+            accounting=accounting,
         )
         statement = (
-            select(Movement, MovementProductsCatalog.count, Supplier.title)
+            select(
+                Movement,
+                MovementProductsCatalog.id,
+                MovementProductsCatalog.count,
+                MovementProductsCatalog.price,
+                Supplier.title,
+                ProductCatalog.id,
+                ProductCatalog.title,
+                ProductCatalog.divisible,
+                ProductCatalog.no_fixed_capacity,
+                ProductCatalog.capacity,
+            )
             .join(
                 MovementProductsCatalog,
                 MovementProductsCatalog.id_movement == Movement.id,
+            )
+            .join(
+                ProductCatalog,
+                ProductCatalog.id == MovementProductsCatalog.id_product_catalog,
             )
             .outerjoin(Admission, Admission.id == Movement.id)
             .outerjoin(Supplier, Supplier.id == Admission.id_supplier)
@@ -2750,14 +3756,88 @@ class MovementDAO:
         )
         for cond in conditions:
             statement = statement.where(cond)
-        statement = statement.order_by(Movement.id.desc()).offset(skip).limit(limit)
+        statement = statement.order_by(Movement.id.desc(), MovementProductsCatalog.id.desc())
+        if limit:
+            statement = statement.offset(skip).limit(limit)
 
         with rx.session() as session:
             rows = session.exec(statement).all()
-            result = [(row[0], int(row[1] or 0), row[2]) for row in rows]
-            if rows:
-                session.expunge_all()
+            if not rows:
+                return total_pages, []
+            result = cls._build_catalog_movement_lines(session, rows, accounting=accounting)
+            session.expunge_all()
             return total_pages, result
+
+    @classmethod
+    def get_all_catalog_movements(
+        cls,
+        date_from: str = "",
+        date_to: str = "",
+        incoming_storage: Optional[str] = None,
+        destination_storage: Optional[str] = None,
+        incoming_owner: Optional[str] = None,
+        destination_owner: Optional[str] = None,
+        exclude_canceled: bool = False,
+        category_id: Optional[int] = None,
+        search: Optional[str] = None,
+        movement_types: Optional[List[int]] = None,
+        accounting: str = "all",
+    ) -> List["CatalogMovementLine"]:
+        """Усі позиції рухів по всіх позиціях каталогу з урахуванням усіх
+        фільтрів звіту «Рух по каталогу ТМЦ» (для зведеного експорту в .csv),
+        відсортовані за `Movement.id.desc(), MovementProductsCatalog.id.desc()`."""
+        conditions = cls._catalog_summary_conditions(
+            date_from, date_to, incoming_storage, destination_storage,
+            incoming_owner, destination_owner, exclude_canceled, category_id,
+            search, movement_types, accounting=accounting,
+        )
+        statement = (
+            select(
+                Movement,
+                MovementProductsCatalog.id,
+                MovementProductsCatalog.count,
+                MovementProductsCatalog.price,
+                Supplier.title,
+                ProductCatalog.id,
+                ProductCatalog.title,
+                ProductCatalog.divisible,
+                ProductCatalog.no_fixed_capacity,
+                ProductCatalog.capacity,
+            )
+            .join(
+                MovementProductsCatalog,
+                MovementProductsCatalog.id_movement == Movement.id,
+            )
+            .join(
+                ProductCatalog,
+                ProductCatalog.id == MovementProductsCatalog.id_product_catalog,
+            )
+            .outerjoin(Admission, Admission.id == Movement.id)
+            .outerjoin(Supplier, Supplier.id == Admission.id_supplier)
+            .options(
+                joinedload(Movement.incoming_storage),
+                joinedload(Movement.destination_storage),
+                joinedload(Movement.incoming_owner),
+                joinedload(Movement.destination_owner),
+            )
+        )
+        for cond in conditions:
+            statement = statement.where(cond)
+        statement = statement.order_by(
+            ProductCatalog.title.asc(),
+            ProductCatalog.id.asc(),
+            Movement.date.desc(),
+            Movement.id.desc(),
+            MovementProductsCatalog.id.desc(),
+        )
+
+        with rx.session() as session:
+            rows = session.exec(statement).all()
+            if not rows:
+                return []
+            result = cls._build_catalog_movement_lines(session, rows, accounting=accounting)
+            session.expunge_all()
+            return result
 
     @classmethod
     def restore_products_to_previous_location(
@@ -3181,6 +4261,9 @@ class AdmissionDAO:
         destination_owner: Optional[str] = None,
         supplier: Optional[str] = None,
         catalog_ids: Optional[List[int]] = None,
+        sort_by: str = "id",
+        sort_dir: str = "desc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
     ) -> tuple[int, List[Admission]]:
         conditions = movement_filter_conditions(
             date_from, date_to, statuses,
@@ -3211,6 +4294,11 @@ class AdmissionDAO:
 
             statement = (
                 select(Admission)
+                .join(Movement, Admission.id == Movement.id)
+                .outerjoin(Supplier, Admission.id_supplier == Supplier.id)
+                .outerjoin(Storage, Movement.id_destination_storage == Storage.id)
+                .outerjoin(Owner, Movement.id_destination_owner == Owner.id)
+                .outerjoin(PaymentType, Admission.id_payment_type == PaymentType.id)
                 .options(
                     joinedload(Admission.supplier),
                     joinedload(Admission.payment_type),
@@ -3224,9 +4312,28 @@ class AdmissionDAO:
             )
             for cond in admission_conditions:
                 statement = statement.where(cond)
-            statement = (
-                statement.order_by(Admission.id.desc()).offset(skip).limit(limit)
-            )
+
+            sort_map = {
+                "id": Admission.id,
+                "date": Movement.date,
+                "supplier": func.lower(func.coalesce(Supplier.title, "")),
+                "storage": func.lower(func.coalesce(Storage.title, "")),
+                "owner": func.lower(func.coalesce(Owner.title, "")),
+                "payment_type": func.lower(func.coalesce(PaymentType.title, "")),
+                "total_cost": func.coalesce(Movement.total_cost, 0.0),
+                "flag_nds": Admission.flag_nds,
+                "status": Movement.status,
+            }
+            statement = _apply_order_by(
+                statement,
+                sort_map,
+                sort_specs=sort_specs,
+                tie_breaker_col=Admission.id,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+                default_col="id",
+                default_dir="desc",
+            ).offset(skip).limit(limit)
             admissions = session.exec(statement).all()
             if len(admissions) > 0:
                 session.expunge_all()
@@ -3661,6 +4768,9 @@ class IssueDAO:
         site: Optional[str] = None,
         recipient: Optional[str] = None,
         catalog_ids: Optional[List[int]] = None,
+        sort_by: str = "id",
+        sort_dir: str = "desc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
     ) -> tuple[int, List[Issue]]:
         # Місце призначення видачі (площадка/відділ) — це destination_storage руху.
         conditions = movement_filter_conditions(
@@ -3692,6 +4802,9 @@ class IssueDAO:
 
             statement = (
                 select(Issue)
+                .join(Movement, Issue.id == Movement.id)
+                .outerjoin(Storage, Movement.id_destination_storage == Storage.id)
+                .outerjoin(Worker, Issue.id_recipient == Worker.id)
                 .options(
                     joinedload(Issue.movement).options(
                         joinedload(Movement.incoming_storage),
@@ -3704,9 +4817,24 @@ class IssueDAO:
             )
             for cond in issue_conditions:
                 statement = statement.where(cond)
-            statement = (
-                statement.order_by(Issue.id.desc()).offset(skip).limit(limit)
-            )
+
+            sort_map = {
+                "id": Issue.id,
+                "date": Movement.date,
+                "destination_storage": func.lower(func.coalesce(Storage.title, "")),
+                "recipient": func.lower(func.coalesce(Worker.fio, "")),
+                "status": Movement.status,
+            }
+            statement = _apply_order_by(
+                statement,
+                sort_map,
+                sort_specs=sort_specs,
+                tie_breaker_col=Issue.id,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+                default_col="id",
+                default_dir="desc",
+            ).offset(skip).limit(limit)
             issues = session.exec(statement).all()
             if len(issues) > 0:
                 session.expunge_all()
@@ -3884,6 +5012,9 @@ class ClientIssueDAO:
         recipient: Optional[str] = None,
         contract_number: Optional[str] = None,
         catalog_ids: Optional[List[int]] = None,
+        sort_by: str = "id",
+        sort_dir: str = "desc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
     ) -> tuple[int, List[ClientIssue]]:
         conditions = movement_filter_conditions(
             date_from, date_to, statuses,
@@ -3901,8 +5032,12 @@ class ClientIssueDAO:
                 client_issue_conditions.append(ClientIssue.id_recipient == int(recipient))
             except (TypeError, ValueError):
                 pass
-        if contract_number:
-            client_issue_conditions.append(ClientIssue.contract_number.contains(contract_number))
+        if contract_number and contract_number.strip():
+            client_issue_conditions.append(
+                func.lower(func.coalesce(ClientIssue.contract_number, "")).like(
+                    f"%{contract_number.strip().lower()}%"
+                )
+            )
 
         with rx.session() as session:
             count_stmt = select(func.count(ClientIssue.id)).where(ClientIssue.id.in_(movement_ids))
@@ -3914,6 +5049,9 @@ class ClientIssueDAO:
 
             statement = (
                 select(ClientIssue)
+                .join(Movement, ClientIssue.id == Movement.id)
+                .outerjoin(Storage, Movement.id_destination_storage == Storage.id)
+                .outerjoin(Worker, ClientIssue.id_recipient == Worker.id)
                 .options(
                     joinedload(ClientIssue.movement).options(
                         joinedload(Movement.incoming_storage),
@@ -3926,9 +5064,25 @@ class ClientIssueDAO:
             )
             for cond in client_issue_conditions:
                 statement = statement.where(cond)
-            statement = (
-                statement.order_by(ClientIssue.id.desc()).offset(skip).limit(limit)
-            )
+
+            sort_map = {
+                "id": ClientIssue.id,
+                "date": Movement.date,
+                "destination_storage": func.lower(func.coalesce(Storage.title, "")),
+                "contract_number": func.lower(func.coalesce(ClientIssue.contract_number, "")),
+                "recipient": func.lower(func.coalesce(Worker.fio, "")),
+                "status": Movement.status,
+            }
+            statement = _apply_order_by(
+                statement,
+                sort_map,
+                sort_specs=sort_specs,
+                tie_breaker_col=ClientIssue.id,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+                default_col="id",
+                default_dir="desc",
+            ).offset(skip).limit(limit)
             client_issues = session.exec(statement).all()
             if len(client_issues) > 0:
                 session.expunge_all()
@@ -4103,6 +5257,9 @@ class SaleDAO:
         incoming_owner: Optional[str] = None,
         responsible: Optional[str] = None,
         catalog_ids: Optional[List[int]] = None,
+        sort_by: str = "id",
+        sort_dir: str = "desc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
     ) -> tuple[int, List[Sale]]:
         conditions = movement_filter_conditions(
             date_from, date_to, statuses,
@@ -4132,6 +5289,9 @@ class SaleDAO:
 
             statement = (
                 select(Sale)
+                .join(Movement, Sale.id == Movement.id)
+                .outerjoin(Storage, Movement.id_incoming_storage == Storage.id)
+                .outerjoin(Worker, Sale.id_responsible == Worker.id)
                 .options(
                     joinedload(Sale.movement).options(
                         joinedload(Movement.incoming_storage),
@@ -4143,9 +5303,25 @@ class SaleDAO:
             )
             for cond in sale_conditions:
                 statement = statement.where(cond)
-            statement = (
-                statement.order_by(Sale.id.desc()).offset(skip).limit(limit)
-            )
+
+            sort_map = {
+                "id": Sale.id,
+                "date": Movement.date,
+                "incoming_storage": func.lower(func.coalesce(Storage.title, "")),
+                "responsible": func.lower(func.coalesce(Worker.fio, "")),
+                "total_cost": func.coalesce(Movement.total_cost, 0.0),
+                "status": Movement.status,
+            }
+            statement = _apply_order_by(
+                statement,
+                sort_map,
+                sort_specs=sort_specs,
+                tie_breaker_col=Sale.id,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+                default_col="id",
+                default_dir="desc",
+            ).offset(skip).limit(limit)
             sales = session.exec(statement).all()
             if len(sales) > 0:
                 session.expunge_all()
@@ -4339,6 +5515,9 @@ class SaleReturnDAO:
         statuses: Optional[List[int]] = None,
         destination_storage: Optional[str] = None,
         catalog_ids: Optional[List[int]] = None,
+        sort_by: str = "id",
+        sort_dir: str = "desc",
+        sort_specs: Optional[List[Tuple[str, str]]] = None,
     ) -> tuple[int, List[SaleReturn]]:
         conditions = movement_filter_conditions(
             date_from, date_to, statuses,
@@ -4359,16 +5538,34 @@ class SaleReturnDAO:
 
             statement = (
                 select(SaleReturn)
+                .join(Movement, SaleReturn.id == Movement.id)
+                .outerjoin(Storage, Movement.id_destination_storage == Storage.id)
                 .options(
                     joinedload(SaleReturn.movement).options(
                         joinedload(Movement.destination_storage),
                     ),
                 )
                 .where(SaleReturn.id.in_(movement_ids))
-                .order_by(SaleReturn.id.desc())
-                .offset(skip)
-                .limit(limit)
             )
+
+            sort_map = {
+                "id": SaleReturn.id,
+                "date": Movement.date,
+                "id_sale": SaleReturn.id_sale,
+                "destination_storage": func.lower(func.coalesce(Storage.title, "")),
+                "total_cost": func.coalesce(Movement.total_cost, 0.0),
+                "status": Movement.status,
+            }
+            statement = _apply_order_by(
+                statement,
+                sort_map,
+                sort_specs=sort_specs,
+                tie_breaker_col=SaleReturn.id,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+                default_col="id",
+                default_dir="desc",
+            ).offset(skip).limit(limit)
             returns = session.exec(statement).all()
             if len(returns) > 0:
                 session.expunge_all()
@@ -4680,8 +5877,13 @@ class RequestDAO:
             .options(
                 joinedload(Request.responsible),
                 joinedload(Request.destination_storage),
-                selectinload(Request.products_catalog).joinedload(
-                    RequestProductsCatalog.product
+                selectinload(Request.products_catalog).options(
+                    joinedload(RequestProductsCatalog.product),
+                    selectinload(RequestProductsCatalog.products).options(
+                        joinedload(Product.product_catalog),
+                        joinedload(Product.storage),
+                        joinedload(Product.owner),
+                    ),
                 ),
             )
             .where(Request.is_deleted == False)
@@ -4706,8 +5908,13 @@ class RequestDAO:
                 joinedload(Request.responsible),
                 joinedload(Request.destination_storage),
                 joinedload(Request.movement),
-                selectinload(Request.products_catalog).joinedload(
-                    RequestProductsCatalog.product
+                selectinload(Request.products_catalog).options(
+                    joinedload(RequestProductsCatalog.product),
+                    selectinload(RequestProductsCatalog.products).options(
+                        joinedload(Product.product_catalog),
+                        joinedload(Product.storage),
+                        joinedload(Product.owner),
+                    ),
                 ),
             )
             .where(Request.id == id)
@@ -4721,17 +5928,67 @@ class RequestDAO:
             return request
 
     @classmethod
-    def add_one(cls, request: Request, actor_login: str) -> tuple[bool, str, int]:
+    def _validate_concrete_units_single_source(
+        cls, session, all_unit_ids: List[int]
+    ) -> Optional[str]:
+        """Перевіряє, що всі конкретні одиниці ТМЦ у заявці належать одному
+        складу та одному власнику (оскільки рух формується лише з одного складу
+        та одного власника)."""
+        unique_ids = sorted(set(all_unit_ids))
+        if len(unique_ids) <= 1:
+            return None
+        rows = session.exec(
+            select(Product.id_storage, Product.id_owner).where(
+                Product.id.in_(unique_ids)
+            )
+        ).all()
+        pairs = {(r[0], r[1]) for r in rows}
+        if len(pairs) > 1:
+            return "Усі конкретні одиниці ТМЦ у заявці мають бути з одного складу та одного власника!"
+        return None
+
+    @classmethod
+    def add_one(
+        cls,
+        request: Request,
+        actor_login: str,
+        position_units: Optional[Dict[int, List[int]]] = None,
+    ) -> tuple[bool, str, int]:
         try:
             with rx.session() as session:
                 session.expire_on_commit = False
+
+                units_by_catalog = position_units or {}
+                all_uids = [
+                    uid for uids in units_by_catalog.values() for uid in (uids or [])
+                ]
+                err = cls._validate_concrete_units_single_source(session, all_uids)
+                if err is not None:
+                    return False, err, -1
+
                 session.add(request)
                 session.flush()
 
-                new_positions = [
-                    (rpc.id_product_catalog, rpc.count, rpc.part_amount)
-                    for rpc in (request.products_catalog or [])
-                ]
+                new_positions = []
+                for rpc in (request.products_catalog or []):
+                    unit_ids = sorted(set(units_by_catalog.get(rpc.id_product_catalog, [])))
+                    for uid in unit_ids:
+                        session.add(
+                            RequestProducts(
+                                id_request_product=rpc.id,
+                                id_product=uid,
+                            )
+                        )
+                    new_positions.append(
+                        (
+                            rpc.id_product_catalog,
+                            rpc.count,
+                            rpc.part_amount,
+                            tuple(unit_ids),
+                        )
+                    )
+                session.flush()
+
                 position_lines = diff_position_lines(
                     None, new_positions, session,
                     key=lambda x: x[0], title=request_position_title, label=request_position_label,
@@ -4774,25 +6031,75 @@ class RequestDAO:
 
                 position_lines: List = []
                 if "positions" in form_data:
+                    all_new_uids = [
+                        uid
+                        for pos in form_data["positions"]
+                        if len(pos) > 3 and pos[3]
+                        for uid in pos[3]
+                    ]
+                    err = cls._validate_concrete_units_single_source(session, all_new_uids)
+                    if err is not None:
+                        return False, err, -1
+
                     old_rows = session.exec(
                         select(RequestProductsCatalog).where(
                             RequestProductsCatalog.id_request == request.id
                         )
                     ).all()
-                    old_positions = [(r.id_product_catalog, r.count, r.part_amount) for r in old_rows]
+                    old_rpc_ids = [r.id for r in old_rows if r.id is not None]
+                    old_links_by_rpc: Dict[int, List[int]] = {}
+                    if old_rpc_ids:
+                        old_links = session.exec(
+                            select(RequestProducts).where(
+                                RequestProducts.id_request_product.in_(old_rpc_ids)
+                            )
+                        ).all()
+                        for link in old_links:
+                            old_links_by_rpc.setdefault(link.id_request_product, []).append(
+                                link.id_product
+                            )
+                            session.delete(link)
+                        session.flush()
+
+                    old_positions = [
+                        (
+                            r.id_product_catalog,
+                            r.count,
+                            r.part_amount,
+                            tuple(sorted(old_links_by_rpc.get(r.id, []))),
+                        )
+                        for r in old_rows
+                    ]
                     for old in old_rows:
                         session.delete(old)
-                    for catalog_id, count, part in form_data["positions"]:
-                        session.add(
-                            RequestProductsCatalog(
-                                id_request=request.id,
-                                id_product_catalog=catalog_id,
-                                count=count,
-                                part_amount=(part or None),
-                            )
+                    session.flush()
+
+                    normalized_new_positions = []
+                    for pos in form_data["positions"]:
+                        catalog_id, count, part = pos[0], pos[1], pos[2]
+                        unit_ids = sorted(set(pos[3])) if len(pos) > 3 and pos[3] else []
+                        rpc = RequestProductsCatalog(
+                            id_request=request.id,
+                            id_product_catalog=catalog_id,
+                            count=count,
+                            part_amount=(part or None),
                         )
+                        session.add(rpc)
+                        session.flush()
+                        for uid in unit_ids:
+                            session.add(
+                                RequestProducts(
+                                    id_request_product=rpc.id,
+                                    id_product=uid,
+                                )
+                            )
+                        normalized_new_positions.append(
+                            (catalog_id, count, (part or None), tuple(unit_ids))
+                        )
+                    session.flush()
+
                     position_lines = diff_position_lines(
-                        old_positions, form_data["positions"], session,
+                        old_positions, normalized_new_positions, session,
                         key=lambda x: x[0], title=request_position_title, label=request_position_label,
                     )
 

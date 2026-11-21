@@ -113,6 +113,20 @@ def _history_card(state, entry) -> rx.Component:
 def _history_list(state) -> rx.Component:
     return rx.vstack(
         rx.foreach(state.history_entries, lambda entry: _history_card(state, entry)),
+        rx.cond(
+            state.history_has_more,
+            rx.center(
+                rx.button(
+                    "Завантажити ще",
+                    variant="soft",
+                    size="2",
+                    type="button",
+                    on_click=state.load_more_history,
+                ),
+                width="100%",
+                padding_top="0.25em",
+            ),
+        ),
         spacing="2",
         width="100%",
         align="stretch",

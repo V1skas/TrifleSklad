@@ -1,7 +1,8 @@
-from typing import List, Tuple
+from typing import ClassVar, Dict, List, Optional, Tuple
 
 import reflex as rx
 
+from TrifleSklad import routes
 from TrifleSklad.actions import Action
 from TrifleSklad.dao_legacy import (
     OwnerDAO,
@@ -23,6 +24,31 @@ class StockReportState(AppState):
     # уже відформатовані рядки (Одиниць — дробове по ємності + фіз. к-сть).
     rows: List[Tuple[int, str, str, str, str]] = []
 
+    DEFAULT_SORT_SPECS: ClassVar[List[Tuple[str, str]]] = [("title", "asc")]
+    sort_specs: List[Tuple[str, str]] = [("title", "asc")]
+
+    @rx.var
+    def sort_directions(self) -> Dict[str, str]:
+        return {col: direction for col, direction in self.sort_specs}
+
+    @rx.var
+    def sort_indices(self) -> Dict[str, int]:
+        return {col: i + 1 for i, (col, _) in enumerate(self.sort_specs)}
+
+    @rx.var
+    def has_multiple_sorts(self) -> bool:
+        return len(self.sort_specs) > 1
+
+    @rx.var
+    def sort_by(self) -> str:
+        return self.sort_specs[0][0] if self.sort_specs else "title"
+
+    @rx.var
+    def sort_dir(self) -> str:
+        return self.sort_specs[0][1] if self.sort_specs else "asc"
+
+    _keep_dialog_on_return: bool = False
+
     _catalog_cache: List[Tuple[str, str, str]] = []
     list_categories: List[Tuple[str, str]] = []
     _storages_cache: List[Tuple[str, str, int]] = []
@@ -32,6 +58,7 @@ class StockReportState(AppState):
     filter_category: str = ""
     filter_storage: str = ""
     filter_owner: str = ""
+    filter_accounting: str = ALL
     exclude_warehouse: bool = False
     exclude_site: bool = False
     exclude_department: bool = False
@@ -101,6 +128,10 @@ class StockReportState(AppState):
             self._excluded_types(),
             int(self.filter_category) if self.filter_category else None,
             self.search_text or None,
+            sort_by=self.sort_by,
+            sort_dir=self.sort_dir,
+            sort_specs=self.sort_specs,
+            accounting=self.filter_accounting,
         )
         self.rows = [
             (
@@ -179,6 +210,30 @@ class StockReportState(AppState):
         return self.filter_owner if self.filter_owner != "" else ALL
 
     @rx.event
+    def toggle_sort(self, column: str):
+        specs = list(self.sort_specs)
+        default = list(self.DEFAULT_SORT_SPECS)
+        if specs == default and (not default or column != default[0][0]):
+            self.sort_specs = [(column, "asc")]
+        else:
+            col_idx = next((i for i, (c, _) in enumerate(specs) if c == column), None)
+            if col_idx is None:
+                specs.append((column, "asc"))
+            else:
+                current_dir = specs[col_idx][1]
+                if current_dir == "asc":
+                    specs[col_idx] = (column, "desc")
+                else:
+                    specs.pop(col_idx)
+            self.sort_specs = specs if specs else list(default)
+        self._reload()
+
+    @rx.event
+    def open_unit_view(self, unit_id: str):
+        self._keep_dialog_on_return = True
+        return rx.redirect(f"{routes.REPORTS_UNITS_VIEW_ID}{unit_id}")
+
+    @rx.event
     def on_load(self):
         guard = self.access_guard(Action.REPORTS_STOCK)
         if guard is not None:
@@ -191,10 +246,12 @@ class StockReportState(AppState):
         # Скид фільтрів і діалогу — лише при першому вході в розділ у межах сесії.
         if not self._initialized:
             self._initialized = True
+            self.sort_specs = list(self.DEFAULT_SORT_SPECS)
             self.filter_catalog = ""
             self.filter_category = ""
             self.filter_storage = ""
             self.filter_owner = ""
+            self.filter_accounting = ALL
             self.exclude_warehouse = False
             self.exclude_site = False
             self.exclude_department = False
@@ -209,8 +266,15 @@ class StockReportState(AppState):
 
         # Повернення з детального перегляду одиниці — відновлюємо відкритий діалог
         # (перечитуємо одиниці за збереженою позицією каталогу).
-        if self.is_units_open and self.selected_catalog_id != -1:
+        if self._keep_dialog_on_return and self.is_units_open and self.selected_catalog_id != -1:
+            self._keep_dialog_on_return = False
             self._load_units(self.selected_catalog_id, self.selected_title)
+        else:
+            self._keep_dialog_on_return = False
+            self.is_units_open = False
+            self.unit_rows = []
+            self.selected_title = ""
+            self.selected_catalog_id = -1
 
         self.in_progress = False
 
@@ -249,6 +313,11 @@ class StockReportState(AppState):
         self._reload()
 
     @rx.event
+    def on_change_accounting(self, value: str):
+        self.filter_accounting = value
+        self._reload()
+
+    @rx.event
     def on_change_exclude_warehouse(self, value: bool):
         self.exclude_warehouse = value
         self._sync_storage_filter()
@@ -274,10 +343,12 @@ class StockReportState(AppState):
 
     @rx.event
     def reset_filters(self):
+        self.sort_specs = list(self.DEFAULT_SORT_SPECS)
         self.filter_catalog = ""
         self.filter_category = ""
         self.filter_storage = ""
         self.filter_owner = ""
+        self.filter_accounting = ALL
         self.exclude_warehouse = False
         self.exclude_site = False
         self.exclude_department = False
@@ -294,6 +365,7 @@ class StockReportState(AppState):
             int(self.filter_owner) if self.filter_owner else None,
             self._excluded_types(),
             self.search_text or None,
+            accounting=self.filter_accounting,
         )
         rows: List[Tuple[str, str, str, str, str, bool]] = []
         for unit in units:

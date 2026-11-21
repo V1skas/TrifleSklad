@@ -2,7 +2,7 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.models import Product
-from TrifleSklad.movement.list_components import pagination
+from TrifleSklad.movement.list_components import pagination, sortable_column_header
 from TrifleSklad.movement.list_mixin import ALL
 from TrifleSklad.states.units_report import ListUnitsReportState, ViewUnitsReportState
 from TrifleSklad.views.auth import require_login
@@ -38,17 +38,26 @@ def _list_table_row(item: Product) -> rx.Component:
     )
 
 
+def _header(label: str, column: str, **props) -> rx.Component:
+    return sortable_column_header(
+        label,
+        column,
+        ListUnitsReportState,
+        **props,
+    )
+
+
 def _list_table() -> rx.Component:
     return rx.table.root(
         rx.table.header(
             rx.table.row(
-                rx.table.column_header_cell("ID", color=rx.color("accent", 2), width="1%", white_space="nowrap"),
-                rx.table.column_header_cell("Назва", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Серійний номер", color=rx.color("accent", 2), width="1%", white_space="nowrap"),
-                rx.table.column_header_cell("Залишок", color=rx.color("accent", 2), width="1%", white_space="nowrap"),
-                rx.table.column_header_cell("Місце зберігання", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Власник", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Облік", color=rx.color("accent", 2), width="1%", white_space="nowrap"),
+                _header("ID", "id", width="1%", white_space="nowrap"),
+                _header("Назва", "title"),
+                _header("Серійний номер", "serial_number", width="1%", white_space="nowrap"),
+                _header("Залишок", "count", width="1%", white_space="nowrap"),
+                _header("Місце зберігання", "storage"),
+                _header("Власник", "owner"),
+                _header("Облік", "excluded", width="1%", white_space="nowrap"),
             ),
             background_color=rx.color("accent", 9),
         ),
@@ -78,6 +87,16 @@ def list_page_content() -> rx.Component:
                 ),
                 value=ListUnitsReportState.filter_catalog_id,
                 on_change=ListUnitsReportState.on_change_filter_catalog,
+            ),
+            rx.select.root(
+                rx.select.trigger(placeholder="Усі", width="14em", flex_shrink="0"),
+                rx.select.content(
+                    rx.select.item("Усі", value=ALL),
+                    rx.select.item("Включені в облік", value="included"),
+                    rx.select.item("Поза обліком", value="excluded"),
+                ),
+                value=ListUnitsReportState.filter_accounting,
+                on_change=ListUnitsReportState.on_change_filter_accounting,
             ),
             width="100%",
             spacing="3",

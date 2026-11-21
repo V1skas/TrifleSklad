@@ -1,6 +1,7 @@
 INDEX = "/"
 LOGIN = "/login"
 WELCOME = "/welcome"
+PROFILE = "/profile"
 
 ADMIN_TAB = "/admin/[tab]/"
 ADMIN_TAB_PAGE = "/admin/[tab]/[page]/"
@@ -128,6 +129,7 @@ REPORTS_TAB_PAGE_ID = "/reports/[tab]/[page]/[id]/"
 REPORTS = "/reports"
 
 REPORTS_STOCK = "/reports/stock/"
+REPORTS_STOCK_BY_DATE = "/reports/stock_by_date/"
 
 REPORTS_UNITS = "/reports/units/"
 REPORTS_UNITS_VIEW_ID = "/reports/units/view/"

@@ -43,6 +43,9 @@ class ListSaleReturnsState(MovementListFilterMixin, AppState):
             self.selected_statuses,
             destination_storage=self.filter_destination_storage,
             catalog_ids=self.selected_catalog_ids,
+            sort_by=self.sort_by,
+            sort_dir=self.sort_dir,
+            sort_specs=self.sort_specs,
         )
 
     @rx.var
@@ -78,9 +81,6 @@ class ViewSaleReturnsState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
     in_process: bool = True
 
     expanded_positions: Dict[int, bool] = {}
-
-    cancel_conflict_movements: List[Movement] = []
-    is_cancel_conflict_dialog_open: bool = False
 
     @rx.var
     def item_status(self) -> str:
@@ -154,23 +154,6 @@ class ViewSaleReturnsState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
             else ""
         )
 
-    @rx.var
-    def cancel_conflict_rows(self) -> List[Tuple[str, str, str, str, str]]:
-        return [
-            (
-                str(m.id),
-                movements_type_list.get(m.type, "—"),
-                m.date,
-                movements_status_list[m.status],
-                routes.movement_view_url(m.type, m.id),
-            )
-            for m in self.cancel_conflict_movements
-        ]
-
-    @rx.event
-    def set_cancel_conflict_dialog_open(self, value: bool):
-        self.is_cancel_conflict_dialog_open = value
-
     @rx.event
     def toggle_position(self, index: int):
         self.expanded_positions[index] = not self.expanded_positions.get(index, False)
@@ -188,6 +171,8 @@ class ViewSaleReturnsState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
         if guard is not None:
             yield guard
             return
+        if not id or not str(id).strip().isdigit():
+            return
         self.in_process = True
         self.item = SaleReturnDAO.get_by_id_with_all_relationship(int(id))
         if self.item is None:
@@ -199,7 +184,17 @@ class ViewSaleReturnsState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
             index: True
             for index in range(len(self.item.movement.products_catalog))
         }
+        product_ids = [
+            unit.id
+            for pc in self.item.movement.products_catalog
+            for unit in pc.products
+        ]
         self._load_history(self.item.id)
+        self._restore_or_reset_conflict_dialog(
+            self.item.id,
+            product_ids,
+            is_canceled=self.current_is_canceled,
+        )
         self.in_process = False
 
     @rx.event

@@ -12,7 +12,13 @@ from TrifleSklad.movement.inline_creator_components import (
     storage_create_dialog,
     worker_create_dialog,
 )
-from TrifleSklad.movement.list_components import filter_button, filter_card, filter_select, pagination
+from TrifleSklad.movement.list_components import (
+    filter_button,
+    filter_card,
+    filter_select,
+    pagination,
+    sortable_column_header,
+)
 from TrifleSklad.movement.products.frontend import index as products_widget
 from TrifleSklad.states.sale import (
     AddSaleState,
@@ -33,19 +39,33 @@ from TrifleSklad.views.templates.layouts import (
     page_wrapper,
     titled_section,
 )
+from TrifleSklad.views.request import request_positions_table
 
 
 def _table_row(item: Tuple[int, Sale]) -> rx.Component:
     return rx.table.row(
-        rx.table.cell(rx.text(item[1].id)),
-        rx.table.row_header_cell(item[1].movement.date, align="left"),
+        rx.table.cell(rx.text(item[1].id), width="1%", white_space="nowrap"),
+        rx.table.row_header_cell(
+            rx.text(item[1].movement.date, white_space="nowrap"),
+            align="left",
+            white_space="nowrap",
+        ),
         rx.table.cell(rx.text(item[1].movement.incoming_storage.title)),
         rx.table.cell(rx.text(item[1].responsible.fio)),
-        rx.table.cell(rx.text(item[1].movement.total_cost)),
-        rx.table.cell(rx.text(ListSaleState.get_movement_statuses[item[1].movement.status])),
+        rx.table.cell(rx.text(item[1].movement.total_cost), white_space="nowrap"),
+        rx.table.cell(rx.text(ListSaleState.get_movement_statuses[item[1].movement.status]), white_space="nowrap"),
         on_click=rx.redirect(f"{routes.MOVEMENT_SALES_VIEW_ID}{item[1].id}"),
         cursor="pointer",
         _hover={"background_color": rx.color("accent", 3)},
+    )
+
+
+def _header(label: str, column: str, **props) -> rx.Component:
+    return sortable_column_header(
+        label,
+        column,
+        ListSaleState,
+        **props,
     )
 
 
@@ -53,12 +73,12 @@ def _table() -> rx.Component:
     return rx.table.root(
         rx.table.header(
             rx.table.row(
-                rx.table.column_header_cell("№", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Дата", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Склад", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Відповідальний", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Вартість", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Статус", color=rx.color("accent", 2)),
+                _header("№", "id", width="1%", white_space="nowrap"),
+                _header("Дата", "date", white_space="nowrap"),
+                _header("Склад", "incoming_storage"),
+                _header("Відповідальний", "responsible"),
+                _header("Вартість", "total_cost", white_space="nowrap"),
+                _header("Статус", "status", white_space="nowrap"),
             ),
             background_color=rx.color("accent", 9),
         ),
@@ -138,9 +158,10 @@ def _request_picker() -> rx.Component:
                 AddSaleState.has_request_positions,
                 rx.vstack(
                     rx.text("Потрібно за заявкою:", weight="bold", size="2"),
-                    rx.foreach(
-                        AddSaleState.request_positions,
-                        lambda p: rx.text(f"• {p[0]} — {p[1]}", size="2"),
+                    request_positions_table(
+                        AddSaleState.request_position_rows,
+                        AddSaleState.toggle_request_position_expand,
+                        qty_col_title="Потрібно",
                     ),
                     spacing="1",
                     align="stretch",
@@ -396,7 +417,7 @@ def _cancel_conflict_dialog() -> rx.Component:
                             rx.table.cell(row[1]),
                             rx.table.cell(row[2]),
                             rx.table.cell(row[3]),
-                            on_click=rx.redirect(row[4]),
+                            on_click=ViewSaleState.open_conflict_movement(row[4]),
                             cursor="pointer",
                             _hover={"background_color": rx.color("accent", 3)},
                         ),
@@ -517,7 +538,6 @@ def _positions_table() -> rx.Component:
 
 def view_page_content() -> rx.Component:
     return rx.vstack(
-        _cancel_conflict_dialog(),
         titled_section(
             "Загальна інформація",
             field_row("Дата", ViewSaleState.item.movement.date),
@@ -581,5 +601,8 @@ def view_page() -> rx.Component:
             left=controls.button_back(routes.MOVEMENT_SALES, label="Повернутись"),
             width="100%",
         ),
-        rx.skeleton(view_page_content(), loading=ViewSaleState.in_process, height="100%"),
+        rx.fragment(
+            rx.skeleton(view_page_content(), loading=ViewSaleState.in_process, height="100%"),
+            _cancel_conflict_dialog(),
+        ),
     )

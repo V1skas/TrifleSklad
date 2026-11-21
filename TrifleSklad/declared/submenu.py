@@ -60,6 +60,7 @@ MAIN: List[MenuItem] = [
              required_any=[Actions.REQUESTS_LIST, Actions.REQUESTS_CREATE]),
     MenuItem("Звіти", "chart-bar", routes.REPORTS, children=[
         MenuItem("Наявність ТМЦ", "boxes", routes.REPORTS_STOCK, required_action=Actions.REPORTS_STOCK),
+        MenuItem("Наявність ТМЦ на дату", "calendar-clock", routes.REPORTS_STOCK_BY_DATE, required_action=Actions.REPORTS_STOCK_BY_DATE),
         MenuItem("Одиниці ТМЦ", "hash", routes.REPORTS_UNITS, required_action=Actions.REPORTS_UNITS),
         MenuItem("Рух по каталогу ТМЦ", "route", routes.REPORTS_CATALOG_MOVEMENTS, required_action=Actions.REPORTS_CATALOG_MOVEMENTS),
     ]),

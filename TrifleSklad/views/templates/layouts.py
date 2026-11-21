@@ -113,6 +113,7 @@ def _user_menu() -> rx.Component:
             ),
         ),
         rx.menu.content(
+            rx.menu.item("Профіль", on_click=rx.redirect(routes.PROFILE)),
             rx.menu.separator(),
             rx.menu.item("Вийти", on_click=AppState.logout),
         ),
