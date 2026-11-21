@@ -104,9 +104,13 @@ class StockReportState(AppState):
     def _sync_catalog_filter(self):
         if self.filter_catalog == "" or self.filter_category == "":
             return
+        allowed = {
+            str(cid)
+            for cid in ProductCategoryDAO.get_self_and_children_ids(int(self.filter_category))
+        }
         for cid, _title, cat in self._catalog_cache:
             if cid == self.filter_catalog:
-                if cat != self.filter_category:
+                if cat not in allowed:
                     self.filter_catalog = ""
                 break
 

@@ -16,6 +16,7 @@
 явно керованими сесіями по фазах.
 """
 
+import os
 import random
 import shutil
 import subprocess
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import reflex as rx
+from sqlalchemy import text
 from sqlmodel import select
 from sqlalchemy.orm import selectinload
 
@@ -206,6 +208,7 @@ ROLE_DEFS: List[Tuple[str, str, List[str]]] = [
 TABLES_IN_DELETE_ORDER = [
     "users_actions", "users_roles", "roles_actions",
     "movements_products",
+    "requests_products",
     "requests_products_catalog",
     "sale_returns", "client_issues", "issues", "sales", "admissions",
     "movements_products_catalog",
@@ -220,6 +223,7 @@ TABLES_IN_DELETE_ORDER = [
     "payment_types",
     "nds_rates",
     "auth_tokens",
+    "audit_log",
     "users",
     "workers",
     "roles",
@@ -228,35 +232,57 @@ TABLES_IN_DELETE_ORDER = [
 
 
 def reset_database() -> None:
-    import sqlite3
+    from rxconfig import DB_URL
 
-    if not DB_PATH.exists():
-        print("[seed] reflex.db не знайдено — застосовуємо міграції на чистій БД...")
-        result = subprocess.run(["uv", "run", "reflex", "db", "migrate"], capture_output=True, text=True)
-        if result.returncode != 0:
-            print(result.stdout)
-            print(result.stderr)
-            print("[seed] Помилка застосування міграцій. Зупинка.")
-            sys.exit(1)
+    is_sqlite = DB_URL.startswith("sqlite")
 
-    backup = DB_PATH.with_name(f"reflex.db.bak-preseed-{now_local().strftime('%Y%m%d_%H%M%S')}")
-    shutil.copy2(DB_PATH, backup)
-    print(f"[seed] Бекап поточної БД: {backup}")
+    if is_sqlite:
+        if not DB_PATH.exists():
+            print("[seed] reflex.db не знайдено — застосовуємо міграції на чистій БД...")
+            result = subprocess.run(["uv", "run", "reflex", "db", "migrate"], capture_output=True, text=True)
+            if result.returncode != 0:
+                print(result.stdout)
+                print(result.stderr)
+                print("[seed] Помилка застосування міграцій. Зупинка.")
+                sys.exit(1)
 
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        cur = conn.cursor()
+        backup = DB_PATH.with_name(f"reflex.db.bak-preseed-{now_local().strftime('%Y%m%d_%H%M%S')}")
+        shutil.copy2(DB_PATH, backup)
+        print(f"[seed] Бекап поточної БД: {backup}")
+    else:
+        db_display = DB_URL.split("@")[-1] if "@" in DB_URL else DB_URL
+        print(f"[seed] Підключення до бази даних: {db_display}")
+
+    with rx.session() as session:
+        bind = session.get_bind()
+        dialect_name = bind.dialect.name.lower() if bind else ""
+
+        if "mysql" in dialect_name:
+            session.exec(text("SET FOREIGN_KEY_CHECKS = 0;"))
+        elif "sqlite" in dialect_name:
+            session.exec(text("PRAGMA foreign_keys = OFF;"))
+
         for table in TABLES_IN_DELETE_ORDER:
-            cur.execute(f"DELETE FROM {table}")
-        # sqlite_sequence існує лише якщо є хоч одна таблиця з AUTOINCREMENT
-        # (а не просто INTEGER PRIMARY KEY) — тут таких немає, це нормально.
-        if cur.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'"
-        ).fetchone():
-            cur.execute("DELETE FROM sqlite_sequence")
-        conn.commit()
-    finally:
-        conn.close()
+            try:
+                session.exec(text(f"DELETE FROM {table};"))
+            except Exception:
+                pass
+
+        if "sqlite" in dialect_name:
+            try:
+                res = session.exec(text("SELECT name FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'")).first()
+                if res:
+                    session.exec(text("DELETE FROM sqlite_sequence;"))
+            except Exception:
+                pass
+
+        if "mysql" in dialect_name:
+            session.exec(text("SET FOREIGN_KEY_CHECKS = 1;"))
+        elif "sqlite" in dialect_name:
+            session.exec(text("PRAGMA foreign_keys = ON;"))
+
+        session.commit()
+
     print("[seed] Дані очищено (схема й міграції лишились як були).")
 
 
@@ -1078,6 +1104,21 @@ def main() -> None:
     print("=" * 70)
     print("Наповнення TrifleSklad тестовими даними")
     print("=" * 70)
+
+    from rxconfig import DB_URL
+    is_sqlite = DB_URL.startswith("sqlite")
+    if not is_sqlite and "--force" not in sys.argv and os.environ.get("ALLOW_SEED") != "1":
+        db_display = DB_URL.split("@")[-1] if "@" in DB_URL else DB_URL
+        print(f"\n[УВАГА] Ви підключаєтесь до зовнішньої БД: {db_display}")
+        print("Це призведе до ПОВНОГО ВИДАЛЕННЯ всіх даних у цій базі!")
+        if sys.stdin.isatty():
+            ans = input("Ви впевнені, що хочете видалити всі дані й заповнити тестовими? (напишіть 'yes'): ")
+            if ans.strip().lower() != "yes":
+                print("Скасовано.")
+                sys.exit(0)
+        else:
+            print("Для неінтерактивного запуску на зовнішній БД вкажіть прапорець --force або ALLOW_SEED=1")
+            sys.exit(1)
 
     reset_database()
     info = bootstrap_core()

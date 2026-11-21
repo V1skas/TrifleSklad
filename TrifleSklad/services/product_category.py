@@ -1,4 +1,4 @@
-from typing import Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 import reflex as rx
 
@@ -21,6 +21,16 @@ class ProductCategoryService:
             print(f"[ProductCategoryService][get_list_items][ERROR] {e}")
             raise
 
+    def get_list_items_with_depth(self) -> List[Tuple[ProductCategory, int]]:
+        try:
+            with rx.session() as session:
+                items = ProductCategoryDao.get_all_ordered_for_tree_with_depth(session)
+                session.expunge_all()
+                return items
+        except Exception as e:
+            print(f"[ProductCategoryService][get_list_items_with_depth][ERROR] {e}")
+            raise
+
     def get_by_id(self, id: int) -> Optional[ProductCategory]:
         try:
             with rx.session() as session:
@@ -32,13 +42,16 @@ class ProductCategoryService:
             print(f"[ProductCategoryService][get_by_id][ERROR] {e}")
             raise
 
-    def get_top_level_options(self, exclude_id: Optional[int] = None):
+    def get_parent_options(self, exclude_id: Optional[int] = None) -> List[Tuple[str, str]]:
         try:
             with rx.session() as session:
-                return ProductCategoryDao.get_top_level_options(session, exclude_id=exclude_id)
+                return ProductCategoryDao.get_parent_options(session, exclude_id=exclude_id)
         except Exception as e:
-            print(f"[ProductCategoryService][get_top_level_options][ERROR] {e}")
+            print(f"[ProductCategoryService][get_parent_options][ERROR] {e}")
             raise
+
+    def get_top_level_options(self, exclude_id: Optional[int] = None):
+        return self.get_parent_options(exclude_id=exclude_id)
 
     def get_hierarchy_options(self):
         try:
@@ -46,6 +59,16 @@ class ProductCategoryService:
                 return ProductCategoryDao.get_hierarchy_options(session)
         except Exception as e:
             print(f"[ProductCategoryService][get_hierarchy_options][ERROR] {e}")
+            raise
+
+    def get_ancestor_path(self, category_id: int) -> List[ProductCategory]:
+        try:
+            with rx.session() as session:
+                path = ProductCategoryDao.get_ancestor_path(category_id, session)
+                session.expunge_all()
+                return path
+        except Exception as e:
+            print(f"[ProductCategoryService][get_ancestor_path][ERROR] {e}")
             raise
 
     def get_children(self, category_id: int) -> Sequence[ProductCategory]:
@@ -61,20 +84,20 @@ class ProductCategoryService:
     def _validate_parent(self, session, item: ProductCategory) -> None:
         if item.id_parent is None:
             return
-        if item.id_parent == item.id:
+        if item.id is not None and item.id_parent == item.id:
             raise ServiceError("Категорія не може бути батьківською для самої себе!")
         parent = ProductCategoryDao.get_by_id(item.id_parent, session)
-        if parent is None or parent.id_parent is not None:
-            raise ServiceError("Неможливо обрати підкатегорію як батьківську!")
-        if item.id is not None and ProductCategoryDao.has_children(item.id, session):
-            raise ServiceError("Неможливо призначити батьківську категорію: у категорії вже є підкатегорії!")
+        if parent is None:
+            raise ServiceError("Батьківську категорію не знайдено!")
+        if item.id is not None and item.id_parent in ProductCategoryDao.get_descendant_ids(item.id, session):
+            raise ServiceError("Неможливо обрати дочірню категорію як батьківську!")
 
     def add_one(self, item: ProductCategory, actor_login: str) -> ProductCategory:
         try:
             with rx.session() as session:
                 self._validate_parent(session, item)
-                if ProductCategoryDao.exists_by_title(item.title, session):
-                    raise ServiceError("Категорія з такою назвою вже існує!")
+                if ProductCategoryDao.exists_by_title(item.title, item.id_parent, session):
+                    raise ServiceError("Категорія з такою назвою вже існує на цьому рівні!")
                 ProductCategoryDao.add_one(item, session)
                 session.flush()
                 record_action(session, actor_login, item.id, CategoryCreated.for_create(item, session))
@@ -92,8 +115,8 @@ class ProductCategoryService:
         try:
             with rx.session() as session:
                 self._validate_parent(session, item)
-                if ProductCategoryDao.exists_by_title(item.title, session, exclude_id=item.id):
-                    raise ServiceError("Категорія з такою назвою вже існує!")
+                if ProductCategoryDao.exists_by_title(item.title, item.id_parent, session, exclude_id=item.id):
+                    raise ServiceError("Категорія з такою назвою вже існує на цьому рівні!")
                 old_snapshot = CategoryUpdated.snapshot(ProductCategoryDao.get_by_id(item.id, session))
                 merged = ProductCategoryDao.edit_one(item, session)
                 record_action(

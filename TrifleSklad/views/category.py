@@ -17,17 +17,17 @@ from TrifleSklad.views.templates.layouts import field_row, header_subpage, page_
 
 
 def _category_cell(item: ProductCategory) -> rx.Component:
-    """Одна клітинка з назвою: батьківські — жирним, дочірні — з відступом і
-    ненав'язливим маркером гілки. Дані приходять уже впорядкованими
-    (батько → одразу його діти) з `ProductCategoryService().get_list_items()`."""
+    """Одна клітинка з назвою: кореневі — жирним, вкладені на довільну глибину —
+    з відступом пропорційно рівню та маркером гілки. Дані приходять уже
+    впорядкованими в DFS-порядку з `ProductCategoryService().get_list_items_with_depth()`."""
     return rx.cond(
-        item.id_parent,
+        ListCategoriesState.item_depths[item.id] > 0,
         rx.hstack(
             rx.text("└", color=rx.color("accent", 8), flex_shrink="0"),
             rx.text(item.title, color=rx.color("gray", 11)),
             spacing="2",
             align="center",
-            padding_left="1.5em",
+            padding_left=ListCategoriesState.item_paddings[item.id],
         ),
         rx.text(item.title, weight="bold"),
     )
@@ -123,13 +123,8 @@ def edit_page_content() -> rx.Component:
         "Інформація",
         rx.text("*Назва", weight="medium"),
         controls.input_field(value=EditCategoriesState.title, on_change=EditCategoriesState.set_title, placeholder="Назва", width="100%"),
-        rx.cond(
-            EditCategoriesState.can_set_parent,
-            rx.fragment(
-                rx.text("Батьківська категорія", weight="medium"),
-                _parent_select(EditCategoriesState.parent_id, EditCategoriesState.set_parent_id, EditCategoriesState.list_parent_categories),
-            ),
-        ),
+        rx.text("Батьківська категорія", weight="medium"),
+        _parent_select(EditCategoriesState.parent_id, EditCategoriesState.set_parent_id, EditCategoriesState.list_parent_categories),
         rx.text("Опис", weight="medium"),
         controls.text_area_field(value=EditCategoriesState.description, on_change=EditCategoriesState.set_description, placeholder="Опис", width="100%"),
     )

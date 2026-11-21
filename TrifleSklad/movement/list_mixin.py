@@ -146,12 +146,17 @@ class MovementListFilterMixin(rx.State, mixin=True):
         # плюс звуження за категорією; обрані спливають наверх, далі — за алфавітом.
         query = self.catalog_filter_search.lower()
         category = self.catalog_filter_category
+        allowed_categories: Optional[set[str]] = None
+        if category != ALL and category.isdigit():
+            allowed_categories = {
+                str(cid) for cid in ProductCategoryDAO.get_self_and_children_ids(int(category))
+            }
         selected = set(self.selected_catalog_ids)
         rows: List[Tuple[str, str, bool]] = []
         for id_str, title, unit, category_id in self.list_catalog:
             if query and query not in title.lower():
                 continue
-            if category != ALL and category_id != category:
+            if allowed_categories is not None and category_id not in allowed_categories:
                 continue
             label = f"{title} ({unit})" if unit else title
             rows.append((id_str, label, int(id_str) in selected))
@@ -190,7 +195,7 @@ class MovementListFilterMixin(rx.State, mixin=True):
             for p in ProductCatalogDAO.get_all()
         ]
         self.list_categories = [
-            (c.title, str(c.id)) for c in ProductCategoryDAO.get_all()
+            (label, cid) for cid, label in ProductCategoryDAO.get_hierarchy_options()
         ]
 
     def _load_section_filter_options(self) -> None:

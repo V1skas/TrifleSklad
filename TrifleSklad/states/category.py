@@ -1,4 +1,4 @@
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import reflex as rx
 
@@ -16,6 +16,8 @@ NONE = "none"
 
 class ListCategoriesState(AppState):
     items: Optional[Sequence[ProductCategory]] = None
+    item_depths: Dict[int, int] = {}
+    item_paddings: Dict[int, str] = {}
     in_progress: bool = True
 
     @rx.var
@@ -30,7 +32,12 @@ class ListCategoriesState(AppState):
             return
         try:
             self.in_progress = True
-            self.items = ProductCategoryService().get_list_items()
+            items_with_depth = ProductCategoryService().get_list_items_with_depth()
+            self.items = [c for c, _depth in items_with_depth]
+            self.item_depths = {c.id: depth for c, depth in items_with_depth}
+            self.item_paddings = {
+                c.id: f"{depth * 1.5}em" for c, depth in items_with_depth
+            }
             self.in_progress = False
         except Exception:
             yield rx.toast.error("Під час виконання запиту сталася помилка. Спробуйте знову.")
@@ -54,7 +61,7 @@ class AddCategoriesState(AppState):
             return
         self.item = ProductCategory()
         self.parent_id = NONE
-        self.list_parent_categories = ProductCategoryService().get_top_level_options()
+        self.list_parent_categories = ProductCategoryService().get_parent_options()
 
     @rx.var
     def title(self) -> str:
@@ -100,7 +107,6 @@ class EditCategoriesState(AppState):
     in_process: bool = False
     list_parent_categories: List[Tuple[str, str]] = []
     parent_id: str = NONE
-    can_set_parent: bool = True
 
     @rx.event
     def on_load(self, id: str = ""):
@@ -119,8 +125,7 @@ class EditCategoriesState(AppState):
                 return
             self.item = item
             self.parent_id = str(item.id_parent) if item.id_parent is not None else NONE
-            self.can_set_parent = len(ProductCategoryService().get_children(item.id)) == 0
-            self.list_parent_categories = ProductCategoryService().get_top_level_options(exclude_id=item.id)
+            self.list_parent_categories = ProductCategoryService().get_parent_options(exclude_id=item.id)
             self.in_process = False
         except Exception:
             self.in_process = False
@@ -154,7 +159,7 @@ class EditCategoriesState(AppState):
         if not self.item.title:
             yield rx.toast.warning("Не заповнені обов'язкові поля!")
             return
-        self.item.id_parent = int(self.parent_id) if self.can_set_parent and self.parent_id != NONE else None
+        self.item.id_parent = int(self.parent_id) if self.parent_id != NONE else None
         try:
             self.item = ProductCategoryService().edit_one(self.item, self.user.login)
             yield rx.toast.success("Категорію успішно змінено!")
@@ -201,8 +206,8 @@ class ViewCategoriesState(AuditHistoryMixin, AppState):
                 return
             self.parent_title = ""
             if self.item.id_parent is not None:
-                parent = service.get_by_id(self.item.id_parent)
-                self.parent_title = parent.title if parent is not None else ""
+                ancestors = service.get_ancestor_path(self.item.id)
+                self.parent_title = " / ".join(a.title for a in ancestors)
             self.children = list(service.get_children(self.item.id))
             self._load_history(self.item.id)
             self.in_process = False

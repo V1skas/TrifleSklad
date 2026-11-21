@@ -68,8 +68,8 @@ class Role(rx.Model, table=True):
 
     # Table columns
     id: int = Field(primary_key=True) # type: ignore
-    title: str = Field(default=None, nullable=False)
-    description: Optional[str] = Field(nullable=True)
+    title: str = Field(default=None, sa_column=Column("title", Text, nullable=False))
+    description: Optional[str] = Field(default=None, sa_column=Column("description", Text, nullable=True))
 
     # Relationships
     actions: Optional[List['Action']] = Relationship(link_model=RolesActions)
@@ -82,8 +82,8 @@ class Action(rx.Model, table=True):
     # Table columns
     id: int = Field(primary_key=True) # type: ignore
     code: str = Field(default=None, nullable=False, unique=True)
-    title: str = Field(default=None, nullable=False)
-    description: Optional[str] = Field(nullable=True)
+    title: str = Field(default=None, sa_column=Column("title", Text, nullable=False))
+    description: Optional[str] = Field(default=None, sa_column=Column("description", Text, nullable=True))
 
     # Relationships
     #roles: Optional[List['Role']] = Relationship(link_model=RolesActions)
@@ -161,10 +161,10 @@ class Worker(rx.Model, table=True):
 
     # Table columns
     id: int = Field(primary_key=True) # type: ignore
-    fio: str = Field(default="", nullable=False)
-    phone_number: Optional[str] = Field(nullable=True)
-    email: Optional[str] = Field(nullable=True)
-    position: Optional[str] = Field(nullable=True)
+    fio: str = Field(default="", sa_column=Column("fio", Text, nullable=False))
+    phone_number: Optional[str] = Field(default=None, sa_column=Column("phone_number", Text, nullable=True))
+    email: Optional[str] = Field(default=None, sa_column=Column("email", Text, nullable=True))
+    position: Optional[str] = Field(default=None, sa_column=Column("position", Text, nullable=True))
     is_default: bool = Field(default=False, nullable=False)
     is_deleted: bool = Field(default=False, nullable=False)
 
@@ -181,8 +181,8 @@ class ProductCategory(rx.Model, table=True):
 
     # Table columns
     id: int = Field(primary_key=True) # type: ignore
-    title: str = Field(default="", nullable=False)
-    description: Optional[str] = Field(nullable=True)
+    title: str = Field(default="", sa_column=Column("title", Text, nullable=False))
+    description: Optional[str] = Field(default=None, sa_column=Column("description", Text, nullable=True))
     id_parent: Optional[int] = Field(default=None, foreign_key="product_categories.id", nullable=True)
     is_deleted: bool = Field(default=False, nullable=False)
 
@@ -195,10 +195,10 @@ class ProductCatalog(rx.Model, table=True):
 
     # Table columns
     id: int = Field(primary_key=True) # type: ignore
-    title: str = Field(default="", nullable=False)
-    description: Optional[str] = Field(nullable=True)
+    title: str = Field(default="", sa_column=Column("title", Text, nullable=False))
+    description: Optional[str] = Field(default=None, sa_column=Column("description", Text, nullable=True))
     id_category: Optional[int] = Field(default=None, foreign_key="product_categories.id")
-    unit: str = Field(default="", nullable=False)
+    unit: str = Field(default="", sa_column=Column("unit", Text, nullable=False))
     divisible: bool = Field(default=False, nullable=False)
     uniq: bool = Field(default=False, nullable=False)
     capacity: float = Field(default=0, nullable=False)
@@ -218,8 +218,8 @@ class Owner(rx.Model, table=True):
 
     # Table columns
     id: int = Field(primary_key=True) # type: ignore
-    title: str = Field(default="", nullable=False)
-    description: Optional[str] = Field(nullable=True)
+    title: str = Field(default="", sa_column=Column("title", Text, nullable=False))
+    description: Optional[str] = Field(default=None, sa_column=Column("description", Text, nullable=True))
     is_default: bool = Field(default=False, nullable=False)
     is_deleted: bool = Field(default=False, nullable=False)
 
@@ -231,13 +231,13 @@ class Supplier(rx.Model, table=True):
 
     # Table columns
     id: int = Field(primary_key=True) # type: ignore
-    title: str = Field(default="", nullable=False)
-    description: Optional[str] = Field(nullable=True)
-    address: str = Field(default="", nullable=False)
-    email: str = Field(default="", nullable=False)
-    contact_person: str = Field(default="", nullable=False)
-    contact_phone: str = Field(default="", nullable=False)
-    edrpou: str = Field(default="", nullable=False)
+    title: str = Field(default="", sa_column=Column("title", Text, nullable=False))
+    description: Optional[str] = Field(default=None, sa_column=Column("description", Text, nullable=True))
+    address: str = Field(default="", sa_column=Column("address", Text, nullable=False))
+    email: str = Field(default="", sa_column=Column("email", Text, nullable=False))
+    contact_person: str = Field(default="", sa_column=Column("contact_person", Text, nullable=False))
+    contact_phone: str = Field(default="", sa_column=Column("contact_phone", Text, nullable=False))
+    edrpou: str = Field(default="", sa_column=Column("edrpou", Text, nullable=False))
     is_deleted: bool = Field(default=False, nullable=False)
 
     # Relationships
@@ -249,9 +249,9 @@ class Storage(rx.Model, table=True):
     # Table columns
     id: int = Field(primary_key=True) # type: ignore
     type: int = Field(nullable=False)
-    title: str = Field(nullable=False)
-    description: Optional[str] = Field(nullable=True)
-    address: str = Field(default="", nullable=False)
+    title: str = Field(sa_column=Column("title", Text, nullable=False))
+    description: Optional[str] = Field(default=None, sa_column=Column("description", Text, nullable=True))
+    address: str = Field(default="", sa_column=Column("address", Text, nullable=False))
     id_responsible: int = Field(default=0, nullable=False, foreign_key="workers.id")
     is_default: bool = Field(default=False, nullable=False)
     is_deleted: bool = Field(default=False, nullable=False)
@@ -266,7 +266,7 @@ class Product(rx.Model, table=True):
 
     # Table columns
     id: int = Field(primary_key=True)
-    serial_number: str = Field(nullable=True)
+    serial_number: str = Field(default=None, sa_column=Column("serial_number", Text, nullable=True))
     id_product_catalog: int = Field(foreign_key="products_catalog.id", nullable=False)
     id_storage: int = Field(foreign_key="storages.id", nullable=False)
     id_owner: int = Field(foreign_key="owners.id", nullable=False)
@@ -309,7 +309,7 @@ class Movement(rx.Model, table=True):
     id_incoming_owner: int = Field(foreign_key="owners.id", nullable=True)
     id_destination_owner: int = Field(foreign_key="owners.id", nullable=True)
     date: str = Field(nullable=False)
-    comment: str = Field(nullable=True)
+    comment: str = Field(default=None, sa_column=Column("comment", Text, nullable=True))
     status: int = Field(nullable=False)
     total_cost: float = Field(nullable=True)
 
@@ -351,7 +351,7 @@ class PaymentType(rx.Model, table=True):
     # Table columns
     id: int = Field(primary_key=True)
     title: str = Field(nullable=False, unique=True)
-    description: Optional[str] = Field(nullable=True)
+    description: Optional[str] = Field(default=None, sa_column=Column("description", Text, nullable=True))
     is_default: bool = Field(default=False, nullable=False)
     is_deleted: bool = Field(default=False, nullable=False)
 
@@ -365,7 +365,7 @@ class NDSRate(rx.Model, table=True):
     id: int = Field(primary_key=True)
     title: str = Field(nullable=False, unique=True)
     rate: float = Field(default=0.0, nullable=False)
-    description: Optional[str] = Field(nullable=True)
+    description: Optional[str] = Field(default=None, sa_column=Column("description", Text, nullable=True))
     is_default: bool = Field(default=False, nullable=False)
     is_deleted: bool = Field(default=False, nullable=False)
 
@@ -380,7 +380,7 @@ class Admission(rx.Model, table=True):
     flag_nds: bool = Field(default=False, nullable=False)
     id_nds_rate: Optional[int] = Field(default=None, foreign_key="nds_rates.id", nullable=True)
     dollar_rate: float = Field(default=0.0, nullable=False)
-    invoice_number: Optional[str] = Field(default=None, nullable=True)
+    invoice_number: Optional[str] = Field(default=None, sa_column=Column("invoice_number", Text, nullable=True))
 
     # Relationship
     supplier: Optional[Supplier] = Relationship(back_populates="admissions")
@@ -407,8 +407,8 @@ class ClientIssue(rx.Model, table=True):
     # Table columns
     id: int = Field(primary_key=True, foreign_key="movements.id")
     id_recipient: int = Field(foreign_key="workers.id", nullable=False)
-    contract_number: str = Field(default="", nullable=False)
-    installation_address: str = Field(default="", nullable=False)
+    contract_number: str = Field(default="", sa_column=Column("contract_number", Text, nullable=False))
+    installation_address: str = Field(default="", sa_column=Column("installation_address", Text, nullable=False))
 
     # Relationship
     recipient: Optional[Worker] = Relationship(back_populates="client_issues")
@@ -421,7 +421,7 @@ class Sale(rx.Model, table=True):
     # Table columns
     id: int = Field(primary_key=True, foreign_key="movements.id")
     id_responsible: int = Field(foreign_key="workers.id", nullable=False)
-    client_info: Optional[str] = Field(default=None, nullable=True)
+    client_info: Optional[str] = Field(default=None, sa_column=Column("client_info", Text, nullable=True))
 
     # Relationship
     responsible: Optional[Worker] = Relationship(back_populates="sales")
@@ -453,7 +453,7 @@ class Request(rx.Model, table=True):
     id_responsible: Optional[int] = Field(default=None, foreign_key="workers.id", nullable=True)
     id_destination_storage: Optional[int] = Field(default=None, foreign_key="storages.id", nullable=True)
     date: str = Field(nullable=False)
-    comment: Optional[str] = Field(nullable=True)
+    comment: Optional[str] = Field(default=None, sa_column=Column("comment", Text, nullable=True))
     status: int = Field(default=0, nullable=False)  # RequestStatus
     id_movement: Optional[int] = Field(default=None, foreign_key="movements.id", nullable=True)
     is_deleted: bool = Field(default=False, nullable=False)

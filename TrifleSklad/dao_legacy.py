@@ -291,94 +291,64 @@ class ProductCategoryDAO:
 
     @classmethod
     def get_self_and_children_ids(cls, category_id: int) -> List[int]:
-        """[category_id] + id живих дочірніх категорій. Якщо у категорії немає
-        дітей (або вона сама дочірня) — повертає лише [category_id]."""
-        statement = (
-            select(ProductCategory.id)
-            .where(ProductCategory.id_parent == category_id)
-            .where(ProductCategory.is_deleted == False)
-        )
+        """[category_id] + id усіх живих нащадків на довільну глибину."""
+        from TrifleSklad.dao.product_category import ProductCategoryDao
+
         with rx.session() as session:
-            child_ids = list(session.exec(statement).all())
-            return [category_id] + child_ids
+            return ProductCategoryDao.get_self_and_descendant_ids(category_id, session)
 
     @classmethod
     def has_children(cls, category_id: int) -> bool:
-        statement = (
-            select(ProductCategory.id)
-            .where(ProductCategory.id_parent == category_id)
-            .where(ProductCategory.is_deleted == False)
-        )
+        from TrifleSklad.dao.product_category import ProductCategoryDao
+
         with rx.session() as session:
-            return session.exec(statement).first() is not None
+            return ProductCategoryDao.has_children(category_id, session)
 
     @classmethod
     def get_top_level_options(cls, exclude_id: Optional[int] = None) -> List[Tuple[str, str]]:
-        statement = (
-            select(ProductCategory)
-            .where(ProductCategory.id_parent == None)
-            .where(ProductCategory.is_deleted == False)
-            .order_by(ProductCategory.title)
-        )
+        from TrifleSklad.dao.product_category import ProductCategoryDao
+
         with rx.session() as session:
-            categories = session.exec(statement).all()
-            return [
-                (str(c.id), c.title) for c in categories if c.id != exclude_id
-            ]
+            return ProductCategoryDao.get_parent_options(session, exclude_id=exclude_id)
 
     @classmethod
     def get_all_ordered_for_tree(cls) -> List[ProductCategory]:
-        """Живі категорії, впорядковані: батько (алфавітно), одразу за ним —
-        його діти (алфавітно)."""
-        categories = cls.get_all()
-        top_level = sorted(
-            (c for c in categories if c.id_parent is None), key=lambda c: c.title
-        )
-        children_by_parent: Dict[int, List[ProductCategory]] = {}
-        for c in categories:
-            if c.id_parent is not None:
-                children_by_parent.setdefault(c.id_parent, []).append(c)
-        for children in children_by_parent.values():
-            children.sort(key=lambda c: c.title)
+        """Живі категорії в порядку DFS-обходу дерева довільної глибини."""
+        from TrifleSklad.dao.product_category import ProductCategoryDao
 
-        result: List[ProductCategory] = []
-        for parent in top_level:
-            result.append(parent)
-            result.extend(children_by_parent.get(parent.id, []))
-        return result
+        with rx.session() as session:
+            items = ProductCategoryDao.get_all_ordered_for_tree(session)
+            session.expunge_all()
+            return items
 
     @classmethod
-    def get_hierarchy_options(cls) -> List[Tuple[str, str]]:
-        """(id, назва) для всіх категорій, з відступом "— " для дочірніх —
+    def get_hierarchy_options(cls, exclude_id: Optional[int] = None) -> List[Tuple[str, str]]:
+        """(id, назва) для всіх категорій із відступом пропорційно глибині —
         єдина точка формування підписів для селектів категорій."""
-        return [
-            (str(c.id), c.title if c.id_parent is None else f"— {c.title}")
-            for c in cls.get_all_ordered_for_tree()
-        ]
+        from TrifleSklad.dao.product_category import ProductCategoryDao
+
+        with rx.session() as session:
+            return ProductCategoryDao.get_hierarchy_options(session, exclude_id=exclude_id)
 
     @classmethod
     def add_one(cls, category: ProductCategory) -> tuple[bool, str, int]:
+        from TrifleSklad.dao.product_category import ProductCategoryDao
+
         try:
             with rx.session() as session:
                 if category.id_parent is not None:
-                    parent = session.get(ProductCategory, category.id_parent)
-                    if parent is None or parent.is_deleted or parent.id_parent is not None:
+                    parent = ProductCategoryDao.get_by_id(category.id_parent, session)
+                    if parent is None:
                         return (
                             False,
-                            "Неможливо обрати підкатегорію як батьківську!",
+                            "Батьківську категорію не знайдено!",
                             -1,
                         )
 
-                statement = (
-                    select(ProductCategory)
-                    .where(ProductCategory.title == category.title)
-                    .where(ProductCategory.is_deleted == False)
-                )
-
-                if session.exec(statement).one_or_none() is not None:
+                if ProductCategoryDao.exists_by_title(category.title, category.id_parent, session):
                     return (
                         False,
-                        "Помилка! Категорія з такою назвою вже існує!",
+                        "Помилка! Категорія з такою назвою вже існує на цьому рівні!",
                         -1,
                     )
 
@@ -394,6 +364,8 @@ class ProductCategoryDAO:
 
     @classmethod
     def edit_one(cls, category: ProductCategory) -> tuple[bool, str, int]:
+        from TrifleSklad.dao.product_category import ProductCategoryDao
+
         try:
             with rx.session() as session:
                 if category.id_parent is not None:
@@ -404,28 +376,24 @@ class ProductCategoryDAO:
                             category.id,
                         )
 
-                    parent = session.get(ProductCategory, category.id_parent)
-                    if parent is None or parent.is_deleted or parent.id_parent is not None:
+                    parent = ProductCategoryDao.get_by_id(category.id_parent, session)
+                    if parent is None:
                         return (
                             False,
-                            "Неможливо обрати підкатегорію як батьківську!",
+                            "Батьківську категорію не знайдено!",
                             category.id,
                         )
 
-                    if cls.has_children(category.id):
+                    if category.id_parent in ProductCategoryDao.get_descendant_ids(category.id, session):
                         return (
                             False,
-                            "Неможливо призначити батьківську категорію: у категорії вже є підкатегорії!",
+                            "Неможливо обрати дочірню категорію як батьківську!",
                             category.id,
                         )
 
-                statement = (
-                    select(ProductCategory)
-                    .where(ProductCategory.title == category.title)
-                    .where(ProductCategory.id != category.id)
-                    .where(ProductCategory.is_deleted == False)
-                )
-                if session.exec(statement).one_or_none() is not None:
+                if ProductCategoryDao.exists_by_title(
+                    category.title, category.id_parent, session, exclude_id=category.id
+                ):
                     return (
                         False,
                         "Помилка! Категорія з такою назвою вже існує!",
@@ -1410,20 +1378,25 @@ class ProductDAO:
             statement = statement.where(Product.id.not_in(exclude_ids))
         statement = statement.distinct()
 
+        from TrifleSklad.dao.product_category import ProductCategoryDao
+
         with rx.session() as session:
             available_ids = set(session.exec(statement).all())
+            tree_with_depth = ProductCategoryDao.get_all_ordered_for_tree_with_depth(session)
 
-        tree = ProductCategoryDAO.get_all_ordered_for_tree()
-        parent_by_id = {c.id: c.id_parent for c in tree}
+        parent_by_id = {c.id: c.id_parent for c, _depth in tree_with_depth}
         visible_ids = set(available_ids)
         for cid in available_ids:
             parent_id = parent_by_id.get(cid)
-            if parent_id is not None:
+            visited: set[int] = {cid}
+            while parent_id is not None and parent_id not in visited:
+                visited.add(parent_id)
                 visible_ids.add(parent_id)
+                parent_id = parent_by_id.get(parent_id)
 
         return [
-            (c.id, c.title if c.id_parent is None else f"— {c.title}")
-            for c in tree
+            (c.id, c.title if depth == 0 else f"{'— ' * depth}{c.title}")
+            for c, depth in tree_with_depth
             if c.id in visible_ids
         ]
 

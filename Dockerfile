@@ -29,7 +29,7 @@ RUN STATE_JS="$(uv run python -c 'import reflex_base, os; print(os.path.join(os.
 
 # Копируем весь оставшийся код проекта. Каталог utils/ переехал в
 # TrifleSklad/utils/ (рефакторинг архитектуры), поэтому отдельно не копируется.
-COPY alembic.ini rxconfig.py update.py .update_marker deploy.py entrypoint.sh ./
+COPY alembic.ini rxconfig.py update.py .update_marker deploy.py seed.py entrypoint.sh ./
 COPY TrifleSklad/ ./TrifleSklad/
 COPY alembic ./alembic/
 COPY assets/ ./assets/

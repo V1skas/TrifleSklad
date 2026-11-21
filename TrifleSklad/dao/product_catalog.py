@@ -43,8 +43,7 @@ class ProductCatalogDao:
         )
         statement = select(func.count(ProductCatalog.id)).where(condition).where(ProductCatalog.is_deleted == False)
         if category_id and category_id not in ("", "all"):
-            children = ProductCategoryDao.get_children(int(category_id), session)
-            ids = [int(category_id)] + [c.id for c in children]
+            ids = ProductCategoryDao.get_self_and_descendant_ids(int(category_id), session)
             statement = statement.where(ProductCatalog.id_category.in_(ids))
         return session.exec(statement).one()
 
@@ -72,8 +71,7 @@ class ProductCatalogDao:
             .where(condition)
         )
         if category_id and category_id not in ("", "all"):
-            children = ProductCategoryDao.get_children(int(category_id), session)
-            ids = [int(category_id)] + [c.id for c in children]
+            ids = ProductCategoryDao.get_self_and_descendant_ids(int(category_id), session)
             statement = statement.where(ProductCatalog.id_category.in_(ids))
         statement = statement.offset(skip).limit(limit)
 
