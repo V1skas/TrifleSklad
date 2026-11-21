@@ -73,6 +73,7 @@ class AuthState(rx.State):
             app_state.user_actions = AuthService().get_list_user_actions(user.login)
             app_state.fio = AuthService().get_fio(user.login)
             app_state.permissions_version_seen = user.permissions_version or 0
+            app_state.refresh_feedback_available()
 
             self.remembered_login = user.login
 

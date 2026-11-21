@@ -6,6 +6,7 @@ from TrifleSklad import routes
 from TrifleSklad.actions import Action as SystemAction
 from TrifleSklad.declared.submenu import MAIN
 from TrifleSklad.models import AuthToken, User
+from TrifleSklad.notifications import NotificationDispatcher
 from TrifleSklad.services.auth import AuthService
 
 
@@ -47,6 +48,10 @@ class AppState(rx.State):
     # TrifleSklad), але підгрупи всередині неї (напр. «Видача»/«Повернення»
     # у розділі «Рух ТМЦ») згортаються тим самим механізмом expanded_groups.
     expanded_groups: List[str] = []
+    feedback_available: bool = False
+
+    def refresh_feedback_available(self) -> None:
+        self.feedback_available = NotificationDispatcher.has_enabled_channels()
 
     def check_params(self):
         pass
@@ -93,7 +98,10 @@ class AppState(rx.State):
             self.user_actions = self._auth_service.get_list_user_actions(self.user.login)
             self.fio = self._auth_service.get_fio(self.user.login)
             self.permissions_version_seen = self.user.permissions_version or 0
+            self.refresh_feedback_available()
             return
+
+        self.refresh_feedback_available()
 
         # Перевірка бампу версії прав — щоб зміни адміна застосовувалися без релогіну.
         current_version = self._auth_service.get_user_permissions_version(self.user.login)
@@ -146,6 +154,7 @@ class AppState(rx.State):
         self.user_actions = self._auth_service.get_list_user_actions(self.user.login)
         self.fio = self._auth_service.get_fio(self.user.login)
         self.permissions_version_seen = self.user.permissions_version or 0
+        self.refresh_feedback_available()
         return True
 
     def access_guard(self, action: SystemAction):

@@ -6,6 +6,12 @@ from TrifleSklad import routes
 from TrifleSklad.state import AppState
 from TrifleSklad.declared.submenu import MAIN, MenuItem
 from TrifleSklad.views.templates import controls
+from TrifleSklad.views.templates.header_dialogs import (
+    changelog_button,
+    changelog_dialog,
+    feedback_button,
+    feedback_dialog,
+)
 from components import decor
 
 
@@ -140,12 +146,22 @@ def header() -> rx.Component:
                 justify="center",
                 overflow_x="auto",
             ),
-            _user_menu(),
+            rx.hstack(
+                changelog_button(),
+                feedback_button(),
+                _user_menu(),
+                align_items="center",
+                height="100%",
+                spacing="1",
+                flex_shrink="0",
+            ),
             justify="between",
             align_items="center",
             height="100%",
             width="100%",
         ),
+        changelog_dialog(),
+        feedback_dialog(),
         border_bottom=f"1px solid {rx.color('accent', 9)}",
         padding_right="1em",
         width="100%",

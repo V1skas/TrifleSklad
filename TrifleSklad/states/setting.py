@@ -197,6 +197,7 @@ class SettingsState(AppState):
             self.show_smtp_password = False
             self.show_telegram_token = False
             self.restart_required_notice = bool(restart_keys)
+            self.refresh_feedback_available()
             self.in_process = False
             yield rx.toast.success("Налаштування збережено!")
             if restart_keys:
@@ -227,6 +228,7 @@ class SettingsState(AppState):
             self.show_smtp_password = False
             self.show_telegram_token = False
             self.restart_required_notice = bool(restart_keys)
+            self.refresh_feedback_available()
             self.in_process = False
             yield rx.toast.success("Налаштування скинуто до стандартних!")
             if restart_keys:
