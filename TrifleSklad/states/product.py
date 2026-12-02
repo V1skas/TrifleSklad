@@ -4,7 +4,7 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.declared import format_amount
+from TrifleSklad.declared import StorageType, format_amount
 from TrifleSklad.models import ProductCatalog, ProductCategory
 from TrifleSklad.movement.list_mixin import SCROLL_TOP_SCRIPT
 from TrifleSklad.services.catalog_dto import (
@@ -20,7 +20,10 @@ from TrifleSklad.services.product_category import ProductCategoryService
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
-from TrifleSklad.states.catalog_inspector_mixin import CatalogInspectorMixin
+from TrifleSklad.states.catalog_inspector_mixin import (
+    CatalogInspectorMixin,
+    measure_catalog_table_event,
+)
 
 ALL = "all"
 
@@ -155,6 +158,14 @@ class ListProductsState(CatalogInspectorMixin, AppState):
     @rx.var
     def can_view_units_report(self) -> bool:
         return Action.REPORTS_UNITS in self.user_actions
+
+    @rx.var
+    def can_view_storages(self) -> bool:
+        return Action.STORAGE_VIEW in self.user_actions
+
+    @rx.var
+    def can_view_clients(self) -> bool:
+        return Action.CLIENT_VIEW in self.user_actions
 
     @rx.var
     def drawer_title(self) -> str:
@@ -300,7 +311,9 @@ class ListProductsState(CatalogInspectorMixin, AppState):
             return
         try:
             self.in_progress = True
-            self._limit_items = SettingsService.get_int("default_page_size")
+            self._limit_items = self._resolve_initial_limit(
+                SettingsService.get_int("default_page_size")
+            )
             qparams = self.router.url.query_parameters
             cat_q = qparams.get("cat", "")
             chip_q = qparams.get("chip", "")
@@ -350,6 +363,7 @@ class ListProductsState(CatalogInspectorMixin, AppState):
                 self._loaded_drawer_tabs = [self.active_drawer_tab]
 
             self.in_progress = False
+            yield measure_catalog_table_event(ListProductsState.apply_viewport_page_size)
         except Exception:
             self.in_progress = False
             yield rx.toast.error("Під час виконання запиту сталася помилка. Спробуйте знову.")
@@ -365,6 +379,7 @@ class ListProductsState(CatalogInspectorMixin, AppState):
         if mode == "units":
             self.is_drawer_open = False
         self._reload_list()
+        return measure_catalog_table_event(ListProductsState.apply_viewport_page_size)
 
     @rx.event
     def set_search_str(self, value: str):
@@ -388,6 +403,7 @@ class ListProductsState(CatalogInspectorMixin, AppState):
         sidebar.active_category_id = self.active_category_id
         self._load_breadcrumbs()
         self._reload_list()
+        return measure_catalog_table_event(ListProductsState.apply_viewport_page_size)
 
     @rx.event
     async def reset_all_filters(self):
@@ -403,6 +419,7 @@ class ListProductsState(CatalogInspectorMixin, AppState):
         self._load_breadcrumbs()
         self._reload_list()
         yield rx.call_script(SCROLL_TOP_SCRIPT)
+        yield measure_catalog_table_event(ListProductsState.apply_viewport_page_size)
 
     @rx.event
     def open_row_drawer(self, item_id: int):
@@ -440,6 +457,27 @@ class ListProductsState(CatalogInspectorMixin, AppState):
     def open_unit_view(self, unit_id: int):
         self._keep_drawer_on_return = True
         return rx.redirect(f"{routes.REPORTS_UNITS_VIEW_ID}{unit_id}")
+
+    @rx.event
+    def open_breakdown_from_drawer(self, storage_type: int, storage_id: int):
+        if storage_id <= 0:
+            return
+        if storage_type == StorageType.CLIENT:
+            if not self.has_permission(Action.CLIENT_VIEW):
+                return
+            self._keep_drawer_on_return = True
+            return rx.redirect(f"{routes.CATALOG_CLIENTS_VIEW_ID}{storage_id}")
+        if not self.has_permission(Action.STORAGE_VIEW):
+            return
+        self._keep_drawer_on_return = True
+        return rx.redirect(f"{routes.CATALOG_STORAGES_VIEW_ID}{storage_id}")
+
+    @rx.event
+    def open_movement_from_drawer(self, url: str):
+        if not url:
+            return
+        self._keep_drawer_on_return = True
+        return rx.redirect(url)
 
     @rx.event
     def request_delete_selected(self):
@@ -828,6 +866,14 @@ class ViewProductsState(AuditHistoryMixin, AppState):
     def can_view_units_report(self) -> bool:
         return Action.REPORTS_UNITS in self.user_actions
 
+    @rx.var
+    def can_view_storages(self) -> bool:
+        return Action.STORAGE_VIEW in self.user_actions
+
+    @rx.var
+    def can_view_clients(self) -> bool:
+        return Action.CLIENT_VIEW in self.user_actions
+
     def _load_units(self, *, reset: bool) -> None:
         if self.item is None:
             return
@@ -930,6 +976,22 @@ class ViewProductsState(AuditHistoryMixin, AppState):
     def load_more_units(self):
         if self.units_has_more:
             self._load_units(reset=False)
+
+    @rx.event
+    def open_unit_row(self, unit_id: int):
+        if self.has_permission(Action.REPORTS_UNITS) and unit_id > 0:
+            return rx.redirect(f"{routes.REPORTS_UNITS_VIEW_ID}{unit_id}")
+
+    @rx.event
+    def open_breakdown_row(self, storage_type: int, storage_id: int):
+        if storage_id <= 0:
+            return
+        if storage_type == StorageType.CLIENT:
+            if self.has_permission(Action.CLIENT_VIEW):
+                return rx.redirect(f"{routes.CATALOG_CLIENTS_VIEW_ID}{storage_id}")
+            return
+        if self.has_permission(Action.STORAGE_VIEW):
+            return rx.redirect(f"{routes.CATALOG_STORAGES_VIEW_ID}{storage_id}")
 
     @rx.event
     def on_click_edit(self):

@@ -183,11 +183,12 @@ class CatalogSidebarState(AuditHistoryMixin, AppState):
     async def select_category(self, cat_id: str):
         self.active_category_id = cat_id or "all"
         if self.router.url.path == routes.CATALOG_PRODUCTS:
+            from TrifleSklad.states.catalog_inspector_mixin import measure_catalog_table_event
             from TrifleSklad.states.product import ListProductsState
 
             products_state = await self.get_state(ListProductsState)
             products_state.apply_category_from_sidebar(self.active_category_id)
-            return
+            return measure_catalog_table_event(ListProductsState.apply_viewport_page_size)
         if self.active_category_id == "all":
             return rx.redirect(routes.CATALOG_PRODUCTS)
         return rx.redirect(f"{routes.CATALOG_PRODUCTS}?cat={self.active_category_id}")

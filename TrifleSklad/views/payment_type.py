@@ -49,7 +49,10 @@ def _table_row(item: PaymentTypeRow) -> rx.Component:
                             color_scheme="gray",
                             size="1",
                             type="button",
-                            on_click=ListPaymentTypeState.open_history_modal(item.id, item.title),
+                            on_click=[
+                                rx.stop_propagation,
+                                ListPaymentTypeState.open_history_modal(item.id, item.title),
+                            ],
                         ),
                         content="Історія змін",
                     ),
@@ -62,7 +65,10 @@ def _table_row(item: PaymentTypeRow) -> rx.Component:
                             variant="ghost",
                             size="1",
                             type="button",
-                            on_click=ListPaymentTypeState.open_edit_modal(item.id),
+                            on_click=[
+                                rx.stop_propagation,
+                                ListPaymentTypeState.open_edit_modal(item.id),
+                            ],
                         ),
                         content="Редагувати",
                     ),
@@ -76,7 +82,10 @@ def _table_row(item: PaymentTypeRow) -> rx.Component:
                             color_scheme="red",
                             size="1",
                             type="button",
-                            on_click=ListPaymentTypeState.open_delete_modal(item.id, item.title),
+                            on_click=[
+                                rx.stop_propagation,
+                                ListPaymentTypeState.open_delete_modal(item.id, item.title),
+                            ],
                         ),
                         content="Видалити",
                     ),
@@ -87,7 +96,10 @@ def _table_row(item: PaymentTypeRow) -> rx.Component:
             width="1%",
             white_space="nowrap",
         ),
-        _hover={"background_color": rx.color("accent", 2)},
+        align="center",
+        cursor=rx.cond(ListPaymentTypeState.can_click_row, "pointer", "default"),
+        _hover=catalog_ui.ROW_HOVER_STYLE,
+        on_click=ListPaymentTypeState.on_row_click(item.id, item.title),
     )
 
 
@@ -99,6 +111,7 @@ def _table() -> rx.Component:
                 rx.table.column_header_cell("Опис", color=rx.color("accent", 2)),
                 rx.table.column_header_cell("Постачань", color=rx.color("accent", 2)),
                 rx.table.column_header_cell("Дії", align="right", color=rx.color("accent", 2), width="1%"),
+                align="center",
             ),
             background_color=rx.color("accent", 9),
         ),

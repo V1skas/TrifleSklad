@@ -4,15 +4,24 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
+from TrifleSklad.declared import StorageType
 from TrifleSklad.models import Owner
 from TrifleSklad.movement.list_mixin import SCROLL_TOP_SCRIPT
-from TrifleSklad.services.catalog_dto import OwnerRow, StorageBreakdownRow, UnitDetailRow
+from TrifleSklad.services.catalog_dto import (
+    BalancePositionRow,
+    OwnerRow,
+    StorageBreakdownRow,
+    UnitDetailRow,
+)
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.owner import OwnerService
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
-from TrifleSklad.states.catalog_inspector_mixin import CatalogInspectorMixin
+from TrifleSklad.states.catalog_inspector_mixin import (
+    CatalogInspectorMixin,
+    measure_catalog_table_event,
+)
 
 
 class ListOwnerState(CatalogInspectorMixin, AppState):
@@ -28,11 +37,33 @@ class ListOwnerState(CatalogInspectorMixin, AppState):
     chip_filter: str = "all"
 
     selected_item: Optional[OwnerRow] = None
+    drawer_balance_mode: str = "positions"
+    drawer_positions: List[BalancePositionRow] = []
+    drawer_positions_has_more: bool = False
+    drawer_positions_offset: int = 0
     drawer_units: List[UnitDetailRow] = []
     drawer_units_has_more: bool = False
     drawer_units_offset: int = 0
     drawer_units_search: str = ""
     drawer_breakdown: List[StorageBreakdownRow] = []
+
+    @rx.var
+    def is_drawer_positions_mode(self) -> bool:
+        return self.drawer_balance_mode == "positions"
+
+    @rx.var
+    def drawer_balance_has_more(self) -> bool:
+        if self.drawer_balance_mode == "positions":
+            return self.drawer_positions_has_more
+        return self.drawer_units_has_more
+
+    @rx.var
+    def can_view_storages(self) -> bool:
+        return Action.STORAGE_VIEW in self.user_actions
+
+    @rx.var
+    def can_view_clients(self) -> bool:
+        return Action.CLIENT_VIEW in self.user_actions
 
     @rx.var
     def has_items(self) -> bool:
@@ -96,6 +127,10 @@ class ListOwnerState(CatalogInspectorMixin, AppState):
             self._current_page = self._all_pages
 
     def _reset_drawer_payload(self) -> None:
+        self.drawer_balance_mode = "positions"
+        self.drawer_positions = []
+        self.drawer_positions_has_more = False
+        self.drawer_positions_offset = 0
         self.drawer_units = []
         self.drawer_units_has_more = False
         self.drawer_units_offset = 0
@@ -103,6 +138,24 @@ class ListOwnerState(CatalogInspectorMixin, AppState):
         self.drawer_breakdown = []
         self.history_entries = []
         self.history_has_more = False
+
+    def _load_drawer_positions(self, *, reset: bool) -> None:
+        if self.selected_id <= 0:
+            return
+        offset = 0 if reset else self.drawer_positions_offset
+        rows, has_more = OwnerService().get_owner_positions(
+            self.selected_id,
+            search=self.drawer_units_search,
+            limit=self.DRAWER_UNITS_LIMIT,
+            offset=offset,
+        )
+        if reset:
+            self.drawer_positions = rows
+            self.drawer_positions_offset = len(rows)
+        else:
+            self.drawer_positions = self.drawer_positions + rows
+            self.drawer_positions_offset = offset + len(rows)
+        self.drawer_positions_has_more = has_more
 
     def _load_drawer_units(self, *, reset: bool) -> None:
         if self.selected_id <= 0:
@@ -122,9 +175,15 @@ class ListOwnerState(CatalogInspectorMixin, AppState):
             self.drawer_units_offset = offset + len(rows)
         self.drawer_units_has_more = has_more
 
+    def _load_drawer_balance(self, *, reset: bool) -> None:
+        if self.drawer_balance_mode == "positions":
+            self._load_drawer_positions(reset=reset)
+        else:
+            self._load_drawer_units(reset=reset)
+
     def _load_drawer_tab(self, tab: str) -> None:
         if tab == "units":
-            self._load_drawer_units(reset=True)
+            self._load_drawer_balance(reset=True)
         elif tab == "summary":
             self.drawer_breakdown = OwnerService().get_owner_storage_breakdown(self.selected_id)
         elif tab == "history":
@@ -151,7 +210,9 @@ class ListOwnerState(CatalogInspectorMixin, AppState):
             return
         try:
             self.in_progress = True
-            self._limit_items = SettingsService.get_int("default_page_size")
+            self._limit_items = self._resolve_initial_limit(
+                SettingsService.get_int("default_page_size")
+            )
             is_returning = self._consume_return_flag()
             if not is_returning:
                 self._initialized = True
@@ -176,6 +237,7 @@ class ListOwnerState(CatalogInspectorMixin, AppState):
                 self._loaded_drawer_tabs = [self.active_drawer_tab]
 
             self.in_progress = False
+            yield measure_catalog_table_event(ListOwnerState.apply_viewport_page_size)
         except Exception:
             self.in_progress = False
             yield rx.toast.error("Під час виконання запиту сталася помилка. Спробуйте знову.")
@@ -209,14 +271,52 @@ class ListOwnerState(CatalogInspectorMixin, AppState):
         self._open_drawer_for(item_id, self.DEFAULT_DRAWER_TAB)
 
     @rx.event
+    def set_drawer_balance_mode(self, value: str | list[str]):
+        mode = value[0] if isinstance(value, list) else value
+        if mode not in ("positions", "units") or mode == self.drawer_balance_mode:
+            return
+        self.drawer_balance_mode = mode
+        self._load_drawer_balance(reset=True)
+
+    @rx.event
     def set_drawer_units_search(self, value: str):
         self.drawer_units_search = value
-        self._load_drawer_units(reset=True)
+        self._load_drawer_balance(reset=True)
 
     @rx.event
     def load_more_drawer_units(self):
-        if self.drawer_units_has_more:
-            self._load_drawer_units(reset=False)
+        if self.drawer_balance_has_more:
+            self._load_drawer_balance(reset=False)
+
+    @rx.event
+    def open_product_from_drawer(self, catalog_id: int):
+        if not self.has_permission(Action.PRODUCTS_VIEW) or catalog_id <= 0:
+            return
+        self._keep_drawer_on_return = True
+        return rx.redirect(f"{routes.CATALOG_PRODUCTS_VIEW_ID}{catalog_id}")
+
+    @rx.event
+    def open_unit_from_drawer(self, unit_id: int, catalog_id: int):
+        if self.has_permission(Action.REPORTS_UNITS) and unit_id > 0:
+            self._keep_drawer_on_return = True
+            return rx.redirect(f"{routes.REPORTS_UNITS_VIEW_ID}{unit_id}")
+        if self.has_permission(Action.PRODUCTS_VIEW) and catalog_id > 0:
+            self._keep_drawer_on_return = True
+            return rx.redirect(f"{routes.CATALOG_PRODUCTS_VIEW_ID}{catalog_id}")
+
+    @rx.event
+    def open_breakdown_from_drawer(self, storage_type: int, storage_id: int):
+        if storage_id <= 0:
+            return
+        if storage_type == StorageType.CLIENT:
+            if not self.has_permission(Action.CLIENT_VIEW):
+                return
+            self._keep_drawer_on_return = True
+            return rx.redirect(f"{routes.CATALOG_CLIENTS_VIEW_ID}{storage_id}")
+        if not self.has_permission(Action.STORAGE_VIEW):
+            return
+        self._keep_drawer_on_return = True
+        return rx.redirect(f"{routes.CATALOG_STORAGES_VIEW_ID}{storage_id}")
 
     @rx.event
     def open_view_360(self, item_id: int):
@@ -389,6 +489,10 @@ class ViewOwnerState(AuditHistoryMixin, AppState):
     stat_storages_count: int = 0
     stat_excluded_count: int = 0
 
+    balance_mode: str = "positions"
+    position_rows: List[BalancePositionRow] = []
+    positions_has_more: bool = False
+    positions_offset: int = 0
     unit_rows: List[UnitDetailRow] = []
     units_has_more: bool = False
     units_offset: int = 0
@@ -398,6 +502,24 @@ class ViewOwnerState(AuditHistoryMixin, AppState):
     delete_dialog_open: bool = False
     delete_allowed: bool = False
     delete_blocked_reason: str = ""
+
+    @rx.var
+    def is_positions_mode(self) -> bool:
+        return self.balance_mode == "positions"
+
+    @rx.var
+    def balance_has_more(self) -> bool:
+        if self.balance_mode == "positions":
+            return self.positions_has_more
+        return self.units_has_more
+
+    @rx.var
+    def can_view_storages(self) -> bool:
+        return Action.STORAGE_VIEW in self.user_actions
+
+    @rx.var
+    def can_view_clients(self) -> bool:
+        return Action.CLIENT_VIEW in self.user_actions
 
     @rx.var
     def title(self) -> str:
@@ -419,6 +541,24 @@ class ViewOwnerState(AuditHistoryMixin, AppState):
     def can_view_units_report(self) -> bool:
         return Action.REPORTS_UNITS in self.user_actions
 
+    def _load_positions(self, *, reset: bool) -> None:
+        if self.item is None:
+            return
+        offset = 0 if reset else self.positions_offset
+        rows, has_more = OwnerService().get_owner_positions(
+            self.item.id,
+            search=self.units_search,
+            limit=50,
+            offset=offset,
+        )
+        if reset:
+            self.position_rows = rows
+            self.positions_offset = len(rows)
+        else:
+            self.position_rows = self.position_rows + rows
+            self.positions_offset = offset + len(rows)
+        self.positions_has_more = has_more
+
     def _load_units(self, *, reset: bool) -> None:
         if self.item is None:
             return
@@ -437,11 +577,17 @@ class ViewOwnerState(AuditHistoryMixin, AppState):
             self.units_offset = offset + len(rows)
         self.units_has_more = has_more
 
+    def _load_balance(self, *, reset: bool) -> None:
+        if self.balance_mode == "positions":
+            self._load_positions(reset=reset)
+        else:
+            self._load_units(reset=reset)
+
     def _ensure_tab_loaded(self, tab: str) -> None:
         if self.item is None or tab in self._loaded_tabs:
             return
         if tab == "units":
-            self._load_units(reset=True)
+            self._load_balance(reset=True)
         elif tab == "storages":
             self.breakdown_rows = OwnerService().get_owner_storage_breakdown(self.item.id)
         elif tab == "history":
@@ -466,9 +612,15 @@ class ViewOwnerState(AuditHistoryMixin, AppState):
                 return
 
             self.active_tab = "units"
+            self.balance_mode = "positions"
             self._loaded_tabs = []
             self.units_search = ""
+            self.position_rows = []
+            self.positions_has_more = False
+            self.positions_offset = 0
             self.unit_rows = []
+            self.units_has_more = False
+            self.units_offset = 0
             self.breakdown_rows = []
             self.history_entries = []
             self.history_has_more = False
@@ -493,14 +645,46 @@ class ViewOwnerState(AuditHistoryMixin, AppState):
         self._ensure_tab_loaded(tab)
 
     @rx.event
+    def set_balance_mode(self, value: str | list[str]):
+        mode = value[0] if isinstance(value, list) else value
+        if mode not in ("positions", "units") or mode == self.balance_mode:
+            return
+        self.balance_mode = mode
+        self._load_balance(reset=True)
+
+    @rx.event
     def set_units_search(self, value: str):
         self.units_search = value
-        self._load_units(reset=True)
+        self._load_balance(reset=True)
 
     @rx.event
     def load_more_units(self):
-        if self.units_has_more:
-            self._load_units(reset=False)
+        if self.balance_has_more:
+            self._load_balance(reset=False)
+
+    @rx.event
+    def open_product_row(self, catalog_id: int):
+        if not self.has_permission(Action.PRODUCTS_VIEW) or catalog_id <= 0:
+            return
+        return rx.redirect(f"{routes.CATALOG_PRODUCTS_VIEW_ID}{catalog_id}")
+
+    @rx.event
+    def open_unit_row(self, unit_id: int, catalog_id: int):
+        if self.has_permission(Action.REPORTS_UNITS) and unit_id > 0:
+            return rx.redirect(f"{routes.REPORTS_UNITS_VIEW_ID}{unit_id}")
+        if self.has_permission(Action.PRODUCTS_VIEW) and catalog_id > 0:
+            return rx.redirect(f"{routes.CATALOG_PRODUCTS_VIEW_ID}{catalog_id}")
+
+    @rx.event
+    def open_breakdown_row(self, storage_type: int, storage_id: int):
+        if storage_id <= 0:
+            return
+        if storage_type == StorageType.CLIENT:
+            if self.has_permission(Action.CLIENT_VIEW):
+                return rx.redirect(f"{routes.CATALOG_CLIENTS_VIEW_ID}{storage_id}")
+            return
+        if self.has_permission(Action.STORAGE_VIEW):
+            return rx.redirect(f"{routes.CATALOG_STORAGES_VIEW_ID}{storage_id}")
 
     @rx.event
     def on_click_edit(self):

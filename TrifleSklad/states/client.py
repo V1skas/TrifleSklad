@@ -14,7 +14,10 @@ from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
-from TrifleSklad.states.catalog_inspector_mixin import CatalogInspectorMixin
+from TrifleSklad.states.catalog_inspector_mixin import (
+    CatalogInspectorMixin,
+    measure_catalog_table_event,
+)
 from TrifleSklad.states.storage_inspector_mixin import StorageInspectorMixin
 
 
@@ -42,6 +45,10 @@ class ListClientState(StorageInspectorMixin, CatalogInspectorMixin, AppState):
     @rx.var
     def can_view_products(self) -> bool:
         return Action.PRODUCTS_VIEW in self.user_actions
+
+    @rx.var
+    def can_view_units_report(self) -> bool:
+        return Action.REPORTS_UNITS in self.user_actions
 
     @rx.var
     def can_view_client_issues(self) -> bool:
@@ -101,7 +108,7 @@ class ListClientState(StorageInspectorMixin, CatalogInspectorMixin, AppState):
 
     def _load_drawer_tab(self, tab: str) -> None:
         if tab == "devices":
-            self._load_storage_units_page(
+            self._load_storage_balance(
                 self.selected_id,
                 is_client=True,
                 reset=True,
@@ -137,7 +144,9 @@ class ListClientState(StorageInspectorMixin, CatalogInspectorMixin, AppState):
             return
         try:
             self.in_progress = True
-            self._limit_items = SettingsService.get_int("default_page_size")
+            self._limit_items = self._resolve_initial_limit(
+                SettingsService.get_int("default_page_size")
+            )
             is_returning = self._consume_return_flag()
             if not is_returning:
                 self._initialized = True
@@ -162,6 +171,7 @@ class ListClientState(StorageInspectorMixin, CatalogInspectorMixin, AppState):
                 self._loaded_drawer_tabs = [self.active_drawer_tab]
 
             self.in_progress = False
+            yield measure_catalog_table_event(ListClientState.apply_viewport_page_size)
         except Exception:
             self.in_progress = False
             yield rx.toast.error("Під час виконання запиту сталася помилка. Спробуйте знову.")
@@ -195,9 +205,22 @@ class ListClientState(StorageInspectorMixin, CatalogInspectorMixin, AppState):
         self._open_drawer_for(item_id, self.DEFAULT_DRAWER_TAB)
 
     @rx.event
+    def set_insp_balance_mode(self, value: str | list[str]):
+        mode = value[0] if isinstance(value, list) else value
+        if mode not in ("positions", "units") or mode == self.insp_balance_mode:
+            return
+        self.insp_balance_mode = mode
+        self._load_storage_balance(
+            self.selected_id,
+            is_client=True,
+            reset=True,
+            limit=self.DRAWER_UNITS_LIMIT,
+        )
+
+    @rx.event
     def set_insp_units_search(self, value: str):
         self.insp_units_search = value
-        self._load_storage_units_page(
+        self._load_storage_balance(
             self.selected_id,
             is_client=True,
             reset=True,
@@ -206,13 +229,36 @@ class ListClientState(StorageInspectorMixin, CatalogInspectorMixin, AppState):
 
     @rx.event
     def load_more_insp_units(self):
-        if self.insp_units_has_more:
-            self._load_storage_units_page(
+        if self.insp_balance_has_more:
+            self._load_storage_balance(
                 self.selected_id,
                 is_client=True,
                 reset=False,
                 limit=self.DRAWER_UNITS_LIMIT,
             )
+
+    @rx.event
+    def open_product_row(self, catalog_id: int):
+        if not self.has_permission(Action.PRODUCTS_VIEW) or catalog_id <= 0:
+            return
+        self._keep_drawer_on_return = True
+        return rx.redirect(f"{routes.CATALOG_PRODUCTS_VIEW_ID}{catalog_id}")
+
+    @rx.event
+    def open_unit_row(self, unit_id: int, catalog_id: int):
+        if self.has_permission(Action.REPORTS_UNITS) and unit_id > 0:
+            self._keep_drawer_on_return = True
+            return rx.redirect(f"{routes.REPORTS_UNITS_VIEW_ID}{unit_id}")
+        if self.has_permission(Action.PRODUCTS_VIEW) and catalog_id > 0:
+            self._keep_drawer_on_return = True
+            return rx.redirect(f"{routes.CATALOG_PRODUCTS_VIEW_ID}{catalog_id}")
+
+    @rx.event
+    def open_movement_row(self, url: str):
+        if not url:
+            return
+        self._keep_drawer_on_return = True
+        return rx.redirect(url)
 
     @rx.event
     def open_view_360(self, item_id: int):
@@ -453,6 +499,10 @@ class ViewClientState(StorageInspectorMixin, AuditHistoryMixin, AppState):
         return Action.PRODUCTS_VIEW in self.user_actions
 
     @rx.var
+    def can_view_units_report(self) -> bool:
+        return Action.REPORTS_UNITS in self.user_actions
+
+    @rx.var
     def can_view_client_issues(self) -> bool:
         return Action.CLIENT_ISSUES_VIEW in self.user_actions
 
@@ -460,7 +510,7 @@ class ViewClientState(StorageInspectorMixin, AuditHistoryMixin, AppState):
         if self.item is None or tab in self._loaded_tabs:
             return
         if tab == "devices":
-            self._load_storage_units_page(self.item.id, is_client=True, reset=True, limit=50)
+            self._load_storage_balance(self.item.id, is_client=True, reset=True, limit=50)
         elif tab == "issues":
             self._load_storage_movements_list(self.item.id, only_client_issues=True, limit=30)
         elif tab == "history":
@@ -504,16 +554,44 @@ class ViewClientState(StorageInspectorMixin, AuditHistoryMixin, AppState):
         self._ensure_tab_loaded(tab)
 
     @rx.event
+    def set_insp_balance_mode(self, value: str | list[str]):
+        if self.item is None:
+            return
+        mode = value[0] if isinstance(value, list) else value
+        if mode not in ("positions", "units") or mode == self.insp_balance_mode:
+            return
+        self.insp_balance_mode = mode
+        self._load_storage_balance(self.item.id, is_client=True, reset=True, limit=50)
+
+    @rx.event
     def set_insp_units_search(self, value: str):
         if self.item is None:
             return
         self.insp_units_search = value
-        self._load_storage_units_page(self.item.id, is_client=True, reset=True, limit=50)
+        self._load_storage_balance(self.item.id, is_client=True, reset=True, limit=50)
 
     @rx.event
     def load_more_insp_units(self):
-        if self.item is not None and self.insp_units_has_more:
-            self._load_storage_units_page(self.item.id, is_client=True, reset=False, limit=50)
+        if self.item is not None and self.insp_balance_has_more:
+            self._load_storage_balance(self.item.id, is_client=True, reset=False, limit=50)
+
+    @rx.event
+    def open_product_row(self, catalog_id: int):
+        if not self.has_permission(Action.PRODUCTS_VIEW) or catalog_id <= 0:
+            return
+        return rx.redirect(f"{routes.CATALOG_PRODUCTS_VIEW_ID}{catalog_id}")
+
+    @rx.event
+    def open_unit_row(self, unit_id: int, catalog_id: int):
+        if self.has_permission(Action.REPORTS_UNITS) and unit_id > 0:
+            return rx.redirect(f"{routes.REPORTS_UNITS_VIEW_ID}{unit_id}")
+        if self.has_permission(Action.PRODUCTS_VIEW) and catalog_id > 0:
+            return rx.redirect(f"{routes.CATALOG_PRODUCTS_VIEW_ID}{catalog_id}")
+
+    @rx.event
+    def open_movement_row(self, url: str):
+        if url:
+            return rx.redirect(url)
 
     @rx.event
     def on_click_edit(self):

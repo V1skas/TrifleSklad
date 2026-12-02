@@ -12,7 +12,10 @@ from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.services.supplier import SupplierService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
-from TrifleSklad.states.catalog_inspector_mixin import CatalogInspectorMixin
+from TrifleSklad.states.catalog_inspector_mixin import (
+    CatalogInspectorMixin,
+    measure_catalog_table_event,
+)
 
 
 class ListSupplierState(CatalogInspectorMixin, AppState):
@@ -122,7 +125,9 @@ class ListSupplierState(CatalogInspectorMixin, AppState):
             return
         try:
             self.in_progress = True
-            self._limit_items = SettingsService.get_int("default_page_size")
+            self._limit_items = self._resolve_initial_limit(
+                SettingsService.get_int("default_page_size")
+            )
             is_returning = self._consume_return_flag()
             if not is_returning:
                 self._initialized = True
@@ -147,6 +152,7 @@ class ListSupplierState(CatalogInspectorMixin, AppState):
                 self._loaded_drawer_tabs = [self.active_drawer_tab]
 
             self.in_progress = False
+            yield measure_catalog_table_event(ListSupplierState.apply_viewport_page_size)
         except Exception:
             self.in_progress = False
             yield rx.toast.error("Під час виконання запиту сталася помилка. Спробуйте знову.")
@@ -183,6 +189,13 @@ class ListSupplierState(CatalogInspectorMixin, AppState):
     def open_view_360(self, item_id: int):
         self._keep_drawer_on_return = True
         return rx.redirect(f"{routes.CATALOG_SUPPLIERS_VIEW_ID}{item_id}")
+
+    @rx.event
+    def open_admission_from_drawer(self, url: str):
+        if not url or not self.has_permission(Action.ADMISSIONS_VIEW):
+            return
+        self._keep_drawer_on_return = True
+        return rx.redirect(url)
 
     @rx.event
     def open_edit_form(self, item_id: int):

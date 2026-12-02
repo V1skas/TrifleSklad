@@ -3,7 +3,13 @@ import reflex as rx
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
 from TrifleSklad.movement.list_components import pagination, sortable_column_header
-from TrifleSklad.services.catalog_dto import CatalogMovementRow, ClientDeviceRow, ClientRow
+from TrifleSklad.services.catalog_dto import (
+    BalancePositionRow,
+    CatalogMovementRow,
+    ClientDeviceRow,
+    ClientRow,
+)
+from TrifleSklad.states.catalog_inspector_mixin import resize_catalog_table_event
 from TrifleSklad.states.client import (
     AddClientState,
     EditClientState,
@@ -26,16 +32,17 @@ def _table_row(item: ClientRow) -> rx.Component:
     is_selected = ListClientState.is_drawer_open & (ListClientState.selected_id == item.id)
     return rx.table.row(
         rx.table.row_header_cell(
-            rx.text(item.title, weight="medium", size="2"),
+            catalog_ui.truncated_text(item.title, max_width="18rem", weight="medium"),
             align="left",
         ),
         rx.cond(
             ~ListClientState.is_drawer_open,
             rx.table.cell(
-                rx.text(
+                catalog_ui.truncated_text(
                     rx.cond(item.address != "", item.address, "—"),
-                    size="2",
+                    max_width="16rem",
                     color=rx.cond(item.address != "", rx.color("gray", 12), rx.color("gray", 9)),
+                    tooltip_text=item.address,
                 )
             ),
         ),
@@ -46,7 +53,7 @@ def _table_row(item: ClientRow) -> rx.Component:
                 rx.text("—", color="gray", size="2"),
             )
         ),
-        rx.table.cell(rx.text(item.responsible_fio, size="2")),
+        rx.table.cell(catalog_ui.truncated_text(item.responsible_fio, max_width="14rem")),
         rx.table.cell(
             rx.hstack(
                 rx.badge(f"{item.units_count} од.", variant="soft", color_scheme="blue", size="1"),
@@ -76,10 +83,12 @@ def _table_row(item: ClientRow) -> rx.Component:
             width="1%",
             white_space="nowrap",
         ),
-        background_color=rx.cond(is_selected, rx.color("accent", 3), "transparent"),
+        align="center",
+        height=catalog_ui.LIST_ROW_HEIGHT,
+        background_color=rx.cond(is_selected, catalog_ui.SELECTED_ROW_BG, "transparent"),
         on_click=ListClientState.open_row_drawer(item.id),
         cursor="pointer",
-        _hover={"background_color": rx.color("accent", 2)},
+        _hover=catalog_ui.ROW_HOVER_STYLE,
     )
 
 
@@ -96,6 +105,7 @@ def _table() -> rx.Component:
                 sortable_column_header("Відповідальний", "responsible", ListClientState),
                 sortable_column_header("Обладнання", "units_count", ListClientState),
                 rx.table.column_header_cell("", width="1%"),
+                align="center",
             ),
             background_color=rx.color("accent", 9),
         ),
@@ -105,21 +115,54 @@ def _table() -> rx.Component:
     )
 
 
-def _drawer_device_row(row: ClientDeviceRow) -> rx.Component:
+def _drawer_position_row(row: BalancePositionRow) -> rx.Component:
     return rx.card(
         rx.vstack(
             rx.hstack(
-                rx.cond(
-                    ListClientState.can_view_products,
-                    rx.link(
-                        rx.text(row.catalog_title, size="2", weight="medium"),
-                        href=row.product_url,
-                    ),
-                    rx.text(row.catalog_title, size="2", weight="medium"),
+                rx.text(row.title, size="2", weight="medium", flex="1", min_width="0"),
+                rx.badge(
+                    f"{row.total_stock_label} ({row.units_count_label} од.)",
+                    variant="soft",
+                    color_scheme="blue",
+                    size="1",
+                    flex_shrink="0",
                 ),
-                rx.spacer(),
-                rx.badge(row.remain_label, variant="soft", color_scheme="blue", size="1"),
                 align="center",
+                spacing="2",
+                width="100%",
+            ),
+            rx.hstack(
+                rx.text(f"{row.category_title} • власників: {row.peers_count}", size="1", color="gray"),
+                rx.spacer(),
+                rx.cond(
+                    row.has_excluded,
+                    catalog_ui.status_badge("warning", "eye-off", f"{row.excluded_count} поза обліком"),
+                ),
+                align="center",
+                width="100%",
+            ),
+            spacing="1",
+            width="100%",
+            align="stretch",
+        ),
+        variant="surface",
+        size="1",
+        width="100%",
+        cursor=rx.cond(ListClientState.can_view_products, "pointer", "default"),
+        _hover=catalog_ui.ROW_HOVER_STYLE,
+        on_click=ListClientState.open_product_row(row.catalog_id),
+    )
+
+
+def _drawer_device_row(row: ClientDeviceRow) -> rx.Component:
+    clickable = ListClientState.can_view_units_report | ListClientState.can_view_products
+    return rx.card(
+        rx.vstack(
+            rx.hstack(
+                rx.text(row.catalog_title, size="2", weight="medium", flex="1", min_width="0"),
+                rx.badge(row.remain_label, variant="soft", color_scheme="blue", size="1", flex_shrink="0"),
+                align="center",
+                spacing="2",
                 width="100%",
             ),
             rx.hstack(
@@ -141,6 +184,7 @@ def _drawer_device_row(row: ClientDeviceRow) -> rx.Component:
                         size="1",
                         type="button",
                         on_click=[
+                            rx.stop_propagation,
                             rx.set_clipboard(row.serial_number),
                             rx.toast.info("Серійний номер скопійовано"),
                         ],
@@ -163,7 +207,16 @@ def _drawer_device_row(row: ClientDeviceRow) -> rx.Component:
                 rx.spacer(),
                 rx.cond(
                     ListClientState.can_view_client_issues & (row.movement_url != ""),
-                    rx.link(rx.text("Видача →", size="1"), href=row.movement_url),
+                    rx.button(
+                        "Видача →",
+                        variant="ghost",
+                        size="1",
+                        type="button",
+                        on_click=[
+                            rx.stop_propagation,
+                            ListClientState.open_movement_row(row.movement_url),
+                        ],
+                    ),
                 ),
                 align="center",
                 width="100%",
@@ -175,34 +228,34 @@ def _drawer_device_row(row: ClientDeviceRow) -> rx.Component:
         variant="surface",
         size="1",
         width="100%",
+        cursor=rx.cond(clickable, "pointer", "default"),
+        _hover=catalog_ui.ROW_HOVER_STYLE,
+        on_click=ListClientState.open_unit_row(row.id, row.catalog_id),
     )
 
 
 def _drawer_issue_row(row: CatalogMovementRow) -> rx.Component:
-    return rx.link(
-        rx.card(
-            rx.vstack(
-                rx.hstack(
-                    rx.badge(row.type_label, variant="soft", color_scheme="blue", size="1"),
-                    rx.text(f"#{row.id} • {row.date}", size="1", color="gray"),
-                    rx.spacer(),
-                    rx.badge(row.status_label, variant="soft", color_scheme="gray", size="1"),
-                    align="center",
-                    width="100%",
-                ),
-                rx.text(row.route, size="2", weight="medium", color=rx.color("gray", 12)),
-                spacing="1",
+    return rx.card(
+        rx.vstack(
+            rx.hstack(
+                rx.badge(row.type_label, variant="soft", color_scheme="blue", size="1"),
+                rx.text(f"#{row.id} • {row.date}", size="1", color="gray"),
+                rx.spacer(),
+                rx.badge(row.status_label, variant="soft", color_scheme="gray", size="1"),
+                align="center",
                 width="100%",
-                align="stretch",
             ),
-            variant="surface",
-            size="1",
+            rx.text(row.route, size="2", weight="medium", color=rx.color("gray", 12)),
+            spacing="1",
             width="100%",
-            _hover={"background_color": rx.color("accent", 2)},
+            align="stretch",
         ),
-        href=row.url,
-        underline="none",
+        variant="surface",
+        size="1",
         width="100%",
+        cursor="pointer",
+        _hover=catalog_ui.ROW_HOVER_STYLE,
+        on_click=ListClientState.open_movement_row(row.url),
     )
 
 
@@ -247,6 +300,10 @@ def _client_drawer() -> rx.Component:
     )
 
     devices_tab = rx.vstack(
+        catalog_ui.balance_mode_switch(
+            ListClientState.insp_balance_mode,
+            ListClientState.set_insp_balance_mode,
+        ),
         controls.search_field(
             rx.input.slot(rx.icon("search", size=14)),
             value=ListClientState.insp_units_search,
@@ -255,21 +312,42 @@ def _client_drawer() -> rx.Component:
             width="100%",
         ),
         rx.cond(
-            ListClientState.insp_devices.length() > 0,
-            rx.vstack(
-                rx.foreach(ListClientState.insp_devices, _drawer_device_row),
-                catalog_ui.load_more_button(
-                    ListClientState.insp_units_has_more,
-                    ListClientState.load_more_insp_units,
+            ListClientState.is_insp_positions_mode,
+            rx.cond(
+                ListClientState.insp_positions.length() > 0,
+                rx.vstack(
+                    rx.foreach(ListClientState.insp_positions, _drawer_position_row),
+                    catalog_ui.load_more_button(
+                        ListClientState.insp_balance_has_more,
+                        ListClientState.load_more_insp_units,
+                    ),
+                    spacing="2",
+                    width="100%",
+                    align="stretch",
                 ),
-                spacing="2",
-                width="100%",
-                align="stretch",
+                catalog_ui.empty_state(
+                    "Обладнання відсутнє",
+                    "За цим клієнтом зараз не закріплено жодної позиції.",
+                    icon_name="package-open",
+                ),
             ),
-            catalog_ui.empty_state(
-                "Обладнання відсутнє",
-                "За цим клієнтом зараз не закріплено жодної одиниці.",
-                icon_name="package-open",
+            rx.cond(
+                ListClientState.insp_devices.length() > 0,
+                rx.vstack(
+                    rx.foreach(ListClientState.insp_devices, _drawer_device_row),
+                    catalog_ui.load_more_button(
+                        ListClientState.insp_balance_has_more,
+                        ListClientState.load_more_insp_units,
+                    ),
+                    spacing="2",
+                    width="100%",
+                    align="stretch",
+                ),
+                catalog_ui.empty_state(
+                    "Обладнання відсутнє",
+                    "За цим клієнтом зараз не закріплено жодної одиниці.",
+                    icon_name="package-open",
+                ),
             ),
         ),
         spacing="2",
@@ -335,7 +413,7 @@ def _client_drawer() -> rx.Component:
 
 
 def list_page_content() -> rx.Component:
-    main_block = rx.vstack(
+    main_block = catalog_ui.paginated_table_shell(
         rx.cond(
             ListClientState.has_items,
             _table(),
@@ -348,20 +426,23 @@ def list_page_content() -> rx.Component:
             ),
         ),
         pagination(ListClientState),
-        spacing="3",
-        width="100%",
+        resize_catalog_table_event(ListClientState.apply_viewport_page_size),
     )
 
     return rx.vstack(
-        catalog_ui.search_and_chips_bar(
-            search_value=ListClientState.search_str,
-            on_search=ListClientState.set_search_str,
-            placeholder="Пошук за назвою, адресою, номером договору або відповідальним…",
-            chips=_CLIENT_CHIPS,
-            active_chip=ListClientState.chip_filter,
-            on_chip=ListClientState.set_chip_filter,
-            show_reset=ListClientState.has_active_filters,
-            on_reset=ListClientState.reset_all_filters,
+        rx.box(
+            catalog_ui.search_and_chips_bar(
+                search_value=ListClientState.search_str,
+                on_search=ListClientState.set_search_str,
+                placeholder="Пошук за назвою, адресою, номером договору або відповідальним…",
+                chips=_CLIENT_CHIPS,
+                active_chip=ListClientState.chip_filter,
+                on_chip=ListClientState.set_chip_filter,
+                show_reset=ListClientState.has_active_filters,
+                on_reset=ListClientState.reset_all_filters,
+            ),
+            flex_shrink="0",
+            width="100%",
         ),
         catalog_ui.split_workspace(
             main_block,
@@ -379,7 +460,10 @@ def list_page_content() -> rx.Component:
         ),
         spacing="3",
         width="100%",
+        height="100%",
+        min_height="0",
         align="stretch",
+        overflow="hidden",
     )
 
 
@@ -396,6 +480,7 @@ def list_page() -> rx.Component:
         ),
         rx.skeleton(list_page_content(), loading=ListClientState.in_progress, height="100%"),
         on_mount=ListClientState.on_load,
+        scroll=False,
     )
 
 
@@ -482,14 +567,45 @@ def edit_page() -> rx.Component:
     )
 
 
-def _view_device_row(row: ClientDeviceRow) -> rx.Component:
+def _view_position_row(row: BalancePositionRow) -> rx.Component:
     return rx.table.row(
         rx.table.row_header_cell(
-            rx.cond(
-                ViewClientState.can_view_products,
-                rx.link(row.catalog_title, href=row.product_url),
-                rx.text(row.catalog_title),
+            catalog_ui.truncated_text(row.title, max_width="22rem", weight="medium"),
+            align="left",
+        ),
+        rx.table.cell(rx.text(row.category_title, size="2")),
+        rx.table.cell(
+            catalog_ui.product_params_badges(
+                row.uniq,
+                row.divisible,
+                row.no_fixed_capacity,
+                row.capacity_label,
+                row.unit,
+                row.has_excluded,
+            )
+        ),
+        rx.table.cell(
+            rx.hstack(
+                rx.text(row.total_stock_label, size="2", weight="medium"),
+                rx.text(f"({row.units_count_label} од.)", size="1", color="gray"),
+                spacing="1",
+                align="center",
             ),
+            white_space="nowrap",
+        ),
+        rx.table.cell(rx.badge(row.peers_count.to_string(), variant="soft", size="1")),
+        align="center",
+        cursor=rx.cond(ViewClientState.can_view_products, "pointer", "default"),
+        _hover=catalog_ui.ROW_HOVER_STYLE,
+        on_click=ViewClientState.open_product_row(row.catalog_id),
+    )
+
+
+def _view_device_row(row: ClientDeviceRow) -> rx.Component:
+    clickable = ViewClientState.can_view_units_report | ViewClientState.can_view_products
+    return rx.table.row(
+        rx.table.row_header_cell(
+            rx.text(row.catalog_title, weight="medium"),
             align="left",
         ),
         rx.table.cell(
@@ -504,6 +620,7 @@ def _view_device_row(row: ClientDeviceRow) -> rx.Component:
                         size="1",
                         type="button",
                         on_click=[
+                            rx.stop_propagation,
                             rx.set_clipboard(row.serial_number),
                             rx.toast.info("Серійний номер скопійовано"),
                         ],
@@ -518,7 +635,16 @@ def _view_device_row(row: ClientDeviceRow) -> rx.Component:
         rx.table.cell(
             rx.cond(
                 ViewClientState.can_view_client_issues & (row.movement_url != ""),
-                rx.link(row.contract_number, href=row.movement_url),
+                rx.button(
+                    row.contract_number,
+                    variant="ghost",
+                    size="1",
+                    type="button",
+                    on_click=[
+                        rx.stop_propagation,
+                        ViewClientState.open_movement_row(row.movement_url),
+                    ],
+                ),
                 rx.text(row.contract_number),
             )
         ),
@@ -531,6 +657,10 @@ def _view_device_row(row: ClientDeviceRow) -> rx.Component:
                 catalog_ui.status_badge("positive", "check", "В обліку"),
             )
         ),
+        align="center",
+        cursor=rx.cond(clickable, "pointer", "default"),
+        _hover=catalog_ui.ROW_HOVER_STYLE,
+        on_click=ViewClientState.open_unit_row(row.id, row.catalog_id),
     )
 
 
@@ -541,9 +671,10 @@ def _view_issue_row(row: CatalogMovementRow) -> rx.Component:
         rx.table.cell(row.date, white_space="nowrap"),
         rx.table.cell(row.route),
         rx.table.cell(row.status_label),
+        align="center",
         on_click=rx.redirect(row.url),
         cursor="pointer",
-        _hover={"background_color": rx.color("accent", 2)},
+        _hover=catalog_ui.ROW_HOVER_STYLE,
     )
 
 
@@ -559,46 +690,100 @@ def view_page_content() -> rx.Component:
         ),
     )
 
+    positions_table = rx.cond(
+        ViewClientState.insp_positions.length() > 0,
+        rx.vstack(
+            rx.table.root(
+                rx.table.header(
+                    rx.table.row(
+                        rx.table.column_header_cell("Обладнання", align="left", color=rx.color("accent", 2)),
+                        rx.table.column_header_cell("Категорія", color=rx.color("accent", 2)),
+                        rx.table.column_header_cell("Параметри", color=rx.color("accent", 2)),
+                        rx.table.column_header_cell("К-сть / залишок", color=rx.color("accent", 2)),
+                        rx.table.column_header_cell("Власників", color=rx.color("accent", 2)),
+                        align="center",
+                    ),
+                    background_color=rx.color("accent", 9),
+                ),
+                rx.table.body(rx.foreach(ViewClientState.insp_positions, _view_position_row)),
+                variant="surface",
+                width="100%",
+            ),
+            catalog_ui.load_more_button(
+                ViewClientState.insp_balance_has_more,
+                ViewClientState.load_more_insp_units,
+            ),
+            spacing="2",
+            width="100%",
+        ),
+        catalog_ui.empty_state(
+            "Обладнання відсутнє",
+            "За цим клієнтом немає закріплених позицій.",
+            icon_name="package-open",
+        ),
+    )
+
+    devices_table = rx.cond(
+        ViewClientState.insp_devices.length() > 0,
+        rx.vstack(
+            rx.table.root(
+                rx.table.header(
+                    rx.table.row(
+                        rx.table.column_header_cell("Обладнання", align="left", color=rx.color("accent", 2)),
+                        rx.table.column_header_cell("Серійний номер", color=rx.color("accent", 2)),
+                        rx.table.column_header_cell("К-сть / залишок", color=rx.color("accent", 2)),
+                        rx.table.column_header_cell("Договір", color=rx.color("accent", 2)),
+                        rx.table.column_header_cell("Адреса монтажу", color=rx.color("accent", 2)),
+                        rx.table.column_header_cell("Власник", color=rx.color("accent", 2)),
+                        rx.table.column_header_cell("Облік", color=rx.color("accent", 2)),
+                        align="center",
+                    ),
+                    background_color=rx.color("accent", 9),
+                ),
+                rx.table.body(rx.foreach(ViewClientState.insp_devices, _view_device_row)),
+                variant="surface",
+                width="100%",
+            ),
+            catalog_ui.load_more_button(
+                ViewClientState.insp_balance_has_more,
+                ViewClientState.load_more_insp_units,
+            ),
+            spacing="2",
+            width="100%",
+        ),
+        catalog_ui.empty_state(
+            "Обладнання відсутнє",
+            "За цим клієнтом немає закріплених одиниць.",
+            icon_name="package-open",
+        ),
+    )
+
     devices_tab = rx.vstack(
-        controls.search_field(
-            rx.input.slot(rx.icon("search", size=14)),
-            value=ViewClientState.insp_units_search,
-            on_change=ViewClientState.set_insp_units_search,
-            placeholder="Пошук за обладнанням, SN, власником…",
+        rx.flex(
+            rx.box(
+                controls.search_field(
+                    rx.input.slot(rx.icon("search", size=14)),
+                    value=ViewClientState.insp_units_search,
+                    on_change=ViewClientState.set_insp_units_search,
+                    placeholder="Пошук за обладнанням, SN, власником…",
+                    width="100%",
+                ),
+                flex="1",
+                min_width="14rem",
+            ),
+            catalog_ui.balance_mode_switch(
+                ViewClientState.insp_balance_mode,
+                ViewClientState.set_insp_balance_mode,
+            ),
+            direction=rx.breakpoints(initial="column", sm="row"),
+            spacing="3",
+            align="center",
             width="100%",
         ),
         rx.cond(
-            ViewClientState.insp_devices.length() > 0,
-            rx.vstack(
-                rx.table.root(
-                    rx.table.header(
-                        rx.table.row(
-                            rx.table.column_header_cell("Обладнання", align="left", color=rx.color("accent", 2)),
-                            rx.table.column_header_cell("Серійний номер", color=rx.color("accent", 2)),
-                            rx.table.column_header_cell("К-сть / залишок", color=rx.color("accent", 2)),
-                            rx.table.column_header_cell("Договір", color=rx.color("accent", 2)),
-                            rx.table.column_header_cell("Адреса монтажу", color=rx.color("accent", 2)),
-                            rx.table.column_header_cell("Власник", color=rx.color("accent", 2)),
-                            rx.table.column_header_cell("Облік", color=rx.color("accent", 2)),
-                        ),
-                        background_color=rx.color("accent", 9),
-                    ),
-                    rx.table.body(rx.foreach(ViewClientState.insp_devices, _view_device_row)),
-                    variant="surface",
-                    width="100%",
-                ),
-                catalog_ui.load_more_button(
-                    ViewClientState.insp_units_has_more,
-                    ViewClientState.load_more_insp_units,
-                ),
-                spacing="2",
-                width="100%",
-            ),
-            catalog_ui.empty_state(
-                "Обладнання відсутнє",
-                "За цим клієнтом немає закріплених одиниць.",
-                icon_name="package-open",
-            ),
+            ViewClientState.is_insp_positions_mode,
+            positions_table,
+            devices_table,
         ),
         spacing="3",
         width="100%",
@@ -615,6 +800,7 @@ def view_page_content() -> rx.Component:
                     rx.table.column_header_cell("Дата", color=rx.color("accent", 2)),
                     rx.table.column_header_cell("Маршрут", color=rx.color("accent", 2)),
                     rx.table.column_header_cell("Статус", color=rx.color("accent", 2)),
+                    align="center",
                 ),
                 background_color=rx.color("accent", 9),
             ),
@@ -644,50 +830,52 @@ def view_page_content() -> rx.Component:
         ),
     )
 
-    return rx.vstack(
-        rx.card(
-            rx.vstack(
-                rx.text("Клієнт", size="2", color="gray"),
-                rx.heading(ViewClientState.title, size="6", weight="bold"),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            variant="surface",
+    hero_card = rx.card(
+        rx.vstack(
+            rx.text("Клієнт", size="2", color="gray"),
+            rx.heading(ViewClientState.title, size="6", weight="bold"),
+            spacing="1",
+            align="start",
             width="100%",
         ),
-        stat_strip,
-        rx.tabs.root(
-            rx.tabs.list(
-                rx.tabs.trigger("Пристрої", value="devices"),
-                rx.tabs.trigger("Видачі", value="issues"),
-                rx.tabs.trigger("Основне", value="main"),
-                rx.cond(
-                    ViewClientState.get_user_actions.contains(Action.CLIENT_HISTORY),
-                    rx.tabs.trigger("Історія змін", value="history"),
-                ),
-                margin_bottom="0.75rem",
-            ),
-            rx.tabs.content(devices_tab, value="devices"),
-            rx.tabs.content(issues_tab, value="issues"),
-            rx.tabs.content(main_tab, value="main"),
-            rx.tabs.content(history_block(ViewClientState), value="history"),
-            value=ViewClientState.active_tab,
-            on_change=ViewClientState.set_active_tab,
-            width="100%",
-        ),
-        catalog_ui.safe_delete_dialog(
-            is_open=ViewClientState.delete_dialog_open,
-            on_open_change=ViewClientState.set_delete_dialog_open,
-            title="Видалення клієнта",
-            item_name=ViewClientState.title,
-            can_delete=ViewClientState.delete_allowed,
-            blocked_reason=ViewClientState.delete_blocked_reason,
-            on_confirm=ViewClientState.on_click_delete,
-        ),
-        spacing="4",
-        align="stretch",
+        variant="surface",
         width="100%",
+    )
+
+    tabs_list = rx.tabs.list(
+        rx.tabs.trigger("Пристрої", value="devices"),
+        rx.tabs.trigger("Видачі", value="issues"),
+        rx.tabs.trigger("Основне", value="main"),
+        rx.cond(
+            ViewClientState.get_user_actions.contains(Action.CLIENT_HISTORY),
+            rx.tabs.trigger("Історія змін", value="history"),
+        ),
+        margin_bottom="0.75rem",
+    )
+
+    delete_dialog = catalog_ui.safe_delete_dialog(
+        is_open=ViewClientState.delete_dialog_open,
+        on_open_change=ViewClientState.set_delete_dialog_open,
+        title="Видалення клієнта",
+        item_name=ViewClientState.title,
+        can_delete=ViewClientState.delete_allowed,
+        blocked_reason=ViewClientState.delete_blocked_reason,
+        on_confirm=ViewClientState.on_click_delete,
+    )
+
+    return catalog_ui.view_360_shell(
+        hero_card=hero_card,
+        stat_strip=stat_strip,
+        tabs_list=tabs_list,
+        tab_panels=(
+            catalog_ui.tab_scroll_panel(devices_tab, value="devices"),
+            catalog_ui.tab_scroll_panel(issues_tab, value="issues"),
+            catalog_ui.tab_scroll_panel(main_tab, value="main"),
+            catalog_ui.tab_scroll_panel(history_block(ViewClientState), value="history"),
+        ),
+        active_tab=ViewClientState.active_tab,
+        on_tab_change=ViewClientState.set_active_tab,
+        delete_dialog=delete_dialog,
     )
 
 
@@ -712,4 +900,5 @@ def view_page() -> rx.Component:
             width="100%",
         ),
         rx.skeleton(view_page_content(), loading=ViewClientState.in_process, height="100%"),
+        scroll=False,
     )

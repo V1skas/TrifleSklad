@@ -58,6 +58,13 @@ class ListNdsRateState(AuditHistoryMixin, AppState):
     def has_items(self) -> bool:
         return len(self.items) > 0
 
+    @rx.var
+    def can_click_row(self) -> bool:
+        return (
+            Action.NDS_RATES_EDIT in self.user_actions
+            or Action.NDS_RATES_HISTORY in self.user_actions
+        )
+
     def _reload_list(self) -> None:
         self.items = NdsRateService().get_list_with_stats()
 
@@ -87,10 +94,7 @@ class ListNdsRateState(AuditHistoryMixin, AppState):
         self.form_is_default = False
         self.form_open = True
 
-    @rx.event
-    def open_edit_modal(self, item_id: int):
-        if not self.has_permission(Action.NDS_RATES_EDIT):
-            return rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
+    def _open_edit_modal_sync(self, item_id: int):
         row = next((r for r in self.items if r.id == item_id), None)
         if row is None:
             item = NdsRateService().get_by_id(item_id)
@@ -108,6 +112,25 @@ class ListNdsRateState(AuditHistoryMixin, AppState):
         self.form_mode = "edit"
         self.form_id = item_id
         self.form_open = True
+        return None
+
+    def _open_history_modal_sync(self, item_id: int, title: str):
+        self.history_title = title
+        self._load_history(item_id)
+        self.history_open = True
+
+    @rx.event
+    def open_edit_modal(self, item_id: int):
+        if not self.has_permission(Action.NDS_RATES_EDIT):
+            return rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
+        return self._open_edit_modal_sync(item_id)
+
+    @rx.event
+    def on_row_click(self, item_id: int, title: str):
+        if self.has_permission(Action.NDS_RATES_EDIT):
+            return self._open_edit_modal_sync(item_id)
+        if self.has_permission(Action.NDS_RATES_HISTORY):
+            self._open_history_modal_sync(item_id, title)
 
     @rx.event
     def set_form_open(self, value: bool):
@@ -191,9 +214,7 @@ class ListNdsRateState(AuditHistoryMixin, AppState):
     def open_history_modal(self, item_id: int, title: str):
         if not self.has_permission(Action.NDS_RATES_HISTORY):
             return rx.toast.error("У Вас немає дозволу на перегляд історії!")
-        self.history_title = title
-        self._load_history(item_id)
-        self.history_open = True
+        self._open_history_modal_sync(item_id, title)
 
     @rx.event
     def set_history_open(self, value: bool):

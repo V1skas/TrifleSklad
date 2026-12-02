@@ -4,6 +4,7 @@ from TrifleSklad import routes
 from TrifleSklad.actions import Action
 from TrifleSklad.movement.list_components import pagination, sortable_column_header
 from TrifleSklad.services.catalog_dto import SupplierAdmissionRow, SupplierRow
+from TrifleSklad.states.catalog_inspector_mixin import resize_catalog_table_event
 from TrifleSklad.states.supplier import (
     AddSupplierState,
     EditSupplierState,
@@ -25,20 +26,24 @@ _SUPPLIER_CHIPS = [
 def _table_row(item: SupplierRow) -> rx.Component:
     is_selected = ListSupplierState.is_drawer_open & (ListSupplierState.selected_id == item.id)
     return rx.table.row(
-        rx.table.row_header_cell(rx.text(item.title, weight="medium", size="2"), align="left"),
+        rx.table.row_header_cell(
+            catalog_ui.truncated_text(item.title, max_width="18rem", weight="medium"),
+            align="left",
+        ),
         rx.table.cell(
             rx.text(
                 rx.cond(item.edrpou != "", item.edrpou, "—"),
                 size="2",
                 color=rx.cond(item.edrpou != "", rx.color("gray", 12), rx.color("gray", 9)),
-            )
+            ),
+            white_space="nowrap",
         ),
         rx.cond(
             ~ListSupplierState.is_drawer_open,
             rx.table.cell(
-                rx.text(
+                catalog_ui.truncated_text(
                     rx.cond(item.contact_person != "", item.contact_person, "—"),
-                    size="2",
+                    max_width="14rem",
                 )
             ),
         ),
@@ -70,10 +75,12 @@ def _table_row(item: SupplierRow) -> rx.Component:
             width="1%",
             white_space="nowrap",
         ),
-        background_color=rx.cond(is_selected, rx.color("accent", 3), "transparent"),
+        align="center",
+        height=catalog_ui.LIST_ROW_HEIGHT,
+        background_color=rx.cond(is_selected, catalog_ui.SELECTED_ROW_BG, "transparent"),
         on_click=ListSupplierState.open_row_drawer(item.id),
         cursor="pointer",
-        _hover={"background_color": rx.color("accent", 2)},
+        _hover=catalog_ui.ROW_HOVER_STYLE,
     )
 
 
@@ -94,6 +101,7 @@ def _table() -> rx.Component:
                     sortable_column_header("Останнє", "last_date", ListSupplierState),
                 ),
                 rx.table.column_header_cell("", width="1%"),
+                align="center",
             ),
             background_color=rx.color("accent", 9),
         ),
@@ -104,7 +112,7 @@ def _table() -> rx.Component:
 
 
 def _drawer_admission_row(row: SupplierAdmissionRow) -> rx.Component:
-    card = rx.card(
+    return rx.card(
         rx.vstack(
             rx.hstack(
                 rx.text(f"#{row.id} • {row.date}", size="2", weight="bold"),
@@ -129,12 +137,9 @@ def _drawer_admission_row(row: SupplierAdmissionRow) -> rx.Component:
         variant="surface",
         size="1",
         width="100%",
-        _hover={"background_color": rx.color("accent", 2)},
-    )
-    return rx.cond(
-        ListSupplierState.can_view_admissions,
-        rx.link(card, href=row.url, underline="none", width="100%"),
-        card,
+        cursor=rx.cond(ListSupplierState.can_view_admissions, "pointer", "default"),
+        _hover=catalog_ui.ROW_HOVER_STYLE,
+        on_click=ListSupplierState.open_admission_from_drawer(row.url),
     )
 
 
@@ -233,7 +238,7 @@ def _supplier_drawer() -> rx.Component:
 
 
 def list_page_content() -> rx.Component:
-    main_block = rx.vstack(
+    main_block = catalog_ui.paginated_table_shell(
         rx.cond(
             ListSupplierState.has_items,
             _table(),
@@ -246,20 +251,23 @@ def list_page_content() -> rx.Component:
             ),
         ),
         pagination(ListSupplierState),
-        spacing="3",
-        width="100%",
+        resize_catalog_table_event(ListSupplierState.apply_viewport_page_size),
     )
 
     return rx.vstack(
-        catalog_ui.search_and_chips_bar(
-            search_value=ListSupplierState.search_str,
-            on_search=ListSupplierState.set_search_str,
-            placeholder="Пошук за назвою, ЄДРПОУ, контактною особою або телефоном…",
-            chips=_SUPPLIER_CHIPS,
-            active_chip=ListSupplierState.chip_filter,
-            on_chip=ListSupplierState.set_chip_filter,
-            show_reset=ListSupplierState.has_active_filters,
-            on_reset=ListSupplierState.reset_all_filters,
+        rx.box(
+            catalog_ui.search_and_chips_bar(
+                search_value=ListSupplierState.search_str,
+                on_search=ListSupplierState.set_search_str,
+                placeholder="Пошук за назвою, ЄДРПОУ, контактною особою або телефоном…",
+                chips=_SUPPLIER_CHIPS,
+                active_chip=ListSupplierState.chip_filter,
+                on_chip=ListSupplierState.set_chip_filter,
+                show_reset=ListSupplierState.has_active_filters,
+                on_reset=ListSupplierState.reset_all_filters,
+            ),
+            flex_shrink="0",
+            width="100%",
         ),
         catalog_ui.split_workspace(
             main_block,
@@ -277,7 +285,10 @@ def list_page_content() -> rx.Component:
         ),
         spacing="3",
         width="100%",
+        height="100%",
+        min_height="0",
         align="stretch",
+        overflow="hidden",
     )
 
 
@@ -294,6 +305,7 @@ def list_page() -> rx.Component:
         ),
         rx.skeleton(list_page_content(), loading=ListSupplierState.in_progress, height="100%"),
         on_mount=ListSupplierState.on_load,
+        scroll=False,
     )
 
 
@@ -398,13 +410,14 @@ def _view_admission_row(row: SupplierAdmissionRow) -> rx.Component:
         rx.table.cell(rx.text(row.total_cost_label, weight="medium"), white_space="nowrap"),
         rx.table.cell(row.items_summary),
         rx.table.cell(row.status_label),
+        align="center",
         on_click=rx.cond(
             ViewSupplierState.can_view_admissions,
             rx.redirect(row.url),
             rx.noop(),
         ),
         cursor=rx.cond(ViewSupplierState.can_view_admissions, "pointer", "default"),
-        _hover={"background_color": rx.color("accent", 2)},
+        _hover=catalog_ui.ROW_HOVER_STYLE,
     )
 
 
@@ -441,6 +454,7 @@ def view_page_content() -> rx.Component:
                     rx.table.column_header_cell("Сума", color=rx.color("accent", 2)),
                     rx.table.column_header_cell("Склад позицій", color=rx.color("accent", 2)),
                     rx.table.column_header_cell("Статус", color=rx.color("accent", 2)),
+                    align="center",
                 ),
                 background_color=rx.color("accent", 9),
             ),
@@ -469,48 +483,50 @@ def view_page_content() -> rx.Component:
         ),
     )
 
-    return rx.vstack(
-        rx.card(
-            rx.vstack(
-                rx.text("Постачальник", size="2", color="gray"),
-                rx.heading(ViewSupplierState.title, size="6", weight="bold"),
-                spacing="1",
-                align="start",
-                width="100%",
-            ),
-            variant="surface",
+    hero_card = rx.card(
+        rx.vstack(
+            rx.text("Постачальник", size="2", color="gray"),
+            rx.heading(ViewSupplierState.title, size="6", weight="bold"),
+            spacing="1",
+            align="start",
             width="100%",
         ),
-        stat_strip,
-        rx.tabs.root(
-            rx.tabs.list(
-                rx.tabs.trigger("Постачання", value="admissions"),
-                rx.tabs.trigger("Реквізити", value="details"),
-                rx.cond(
-                    ViewSupplierState.get_user_actions.contains(Action.SUPPLIERS_HISTORY),
-                    rx.tabs.trigger("Історія змін", value="history"),
-                ),
-                margin_bottom="0.75rem",
-            ),
-            rx.tabs.content(admissions_tab, value="admissions"),
-            rx.tabs.content(details_tab, value="details"),
-            rx.tabs.content(history_block(ViewSupplierState), value="history"),
-            value=ViewSupplierState.active_tab,
-            on_change=ViewSupplierState.set_active_tab,
-            width="100%",
-        ),
-        catalog_ui.safe_delete_dialog(
-            is_open=ViewSupplierState.delete_dialog_open,
-            on_open_change=ViewSupplierState.set_delete_dialog_open,
-            title="Видалення постачальника",
-            item_name=ViewSupplierState.title,
-            can_delete=ViewSupplierState.delete_allowed,
-            blocked_reason=ViewSupplierState.delete_blocked_reason,
-            on_confirm=ViewSupplierState.on_click_delete,
-        ),
-        spacing="4",
-        align="stretch",
+        variant="surface",
         width="100%",
+    )
+
+    tabs_list = rx.tabs.list(
+        rx.tabs.trigger("Постачання", value="admissions"),
+        rx.tabs.trigger("Реквізити", value="details"),
+        rx.cond(
+            ViewSupplierState.get_user_actions.contains(Action.SUPPLIERS_HISTORY),
+            rx.tabs.trigger("Історія змін", value="history"),
+        ),
+        margin_bottom="0.75rem",
+    )
+
+    delete_dialog = catalog_ui.safe_delete_dialog(
+        is_open=ViewSupplierState.delete_dialog_open,
+        on_open_change=ViewSupplierState.set_delete_dialog_open,
+        title="Видалення постачальника",
+        item_name=ViewSupplierState.title,
+        can_delete=ViewSupplierState.delete_allowed,
+        blocked_reason=ViewSupplierState.delete_blocked_reason,
+        on_confirm=ViewSupplierState.on_click_delete,
+    )
+
+    return catalog_ui.view_360_shell(
+        hero_card=hero_card,
+        stat_strip=stat_strip,
+        tabs_list=tabs_list,
+        tab_panels=(
+            catalog_ui.tab_scroll_panel(admissions_tab, value="admissions"),
+            catalog_ui.tab_scroll_panel(details_tab, value="details"),
+            catalog_ui.tab_scroll_panel(history_block(ViewSupplierState), value="history"),
+        ),
+        active_tab=ViewSupplierState.active_tab,
+        on_tab_change=ViewSupplierState.set_active_tab,
+        delete_dialog=delete_dialog,
     )
 
 
@@ -535,4 +551,5 @@ def view_page() -> rx.Component:
             width="100%",
         ),
         rx.skeleton(view_page_content(), loading=ViewSupplierState.in_process, height="100%"),
+        scroll=False,
     )

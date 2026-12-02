@@ -643,3 +643,155 @@ async def test_category_and_lookup_redirect_targets():
         ev = st.on_load() if cls is AddNdsRateState else st.on_load("5")
         assert _redirect_path(ev) == routes.CATALOG_NDS_RATES
 
+
+def test_owner_and_storage_balance_positions_aggregation_and_search(session, rx_session, places):
+    w1, w2, _site, owner1, owner2 = places
+    cat = ProductCategoryService().add_one(models.ProductCategory(title="Кабельна продукція"), "admin")
+    cable = ProductCatalogService().add_one(
+        models.ProductCatalog(
+            title="Вита пара UTP",
+            unit="м",
+            divisible=True,
+            capacity=305,
+            id_category=cat.id,
+        ),
+        "admin",
+    )
+    router = ProductCatalogService().add_one(
+        models.ProductCatalog(
+            title="Маршрутизатор Pro",
+            unit="шт",
+            uniq=True,
+            id_category=cat.id,
+        ),
+        "admin",
+    )
+    extra = ProductCatalogService().add_one(
+        models.ProductCatalog(title="Конектор RJ45", unit="шт", id_category=cat.id),
+        "admin",
+    )
+
+    make_unit(session, cable, w1, owner1, count=150.0)
+    make_unit(session, cable, w2, owner1, count=155.0)
+    u_rtr = make_unit(session, router, w1, owner1, count=1.0, serial="SN-RTR-7788")
+    u_rtr.excluded_from_accounting = True
+    session.add(u_rtr)
+    make_unit(session, extra, w1, owner2, count=20.0)
+    session.commit()
+
+    owner_svc = OwnerService()
+    rows_o1, has_more_o1 = owner_svc.get_owner_positions(owner1.id, limit=1, offset=0)
+    assert len(rows_o1) == 1
+    assert has_more_o1 is True
+
+    all_o1, more_all_o1 = owner_svc.get_owner_positions(owner1.id, limit=50, offset=0)
+    assert more_all_o1 is False
+    by_cat_id = {r.catalog_id: r for r in all_o1}
+    assert set(by_cat_id.keys()) == {cable.id, router.id}
+    assert by_cat_id[cable.id].total_stock == 305.0
+    assert by_cat_id[cable.id].units_count == 2
+    assert by_cat_id[cable.id].peers_count == 2
+    assert by_cat_id[router.id].excluded_count == 1
+    assert by_cat_id[router.id].has_excluded is True
+
+    # Пошук позиції каталогу за серійним номером вхідної одиниці
+    by_sn, _ = owner_svc.get_owner_positions(owner1.id, search="7788")
+    assert [r.catalog_id for r in by_sn] == [router.id]
+
+    # Для об'єкта w1 peers_count рахує унікальних власників по кожній позиції
+    storage_svc = StorageService()
+    rows_w1, _ = storage_svc.get_storage_positions(w1.id)
+    w1_map = {r.catalog_id: r for r in rows_w1}
+    assert set(w1_map.keys()) == {cable.id, router.id, extra.id}
+    assert w1_map[cable.id].total_stock == 150.0
+    assert w1_map[cable.id].peers_count == 1
+
+
+def test_dynamic_viewport_pagination_clamp_and_page_preservation(monkeypatch):
+    import reflex as rx
+
+    from TrifleSklad.states.owner import ListOwnerState
+
+    reloads: list[tuple[int, int]] = []
+
+    def _fake_reload(self):
+        reloads.append((self._limit_items, self._current_page))
+
+    monkeypatch.setattr(ListOwnerState, "_reload_list", _fake_reload)
+
+    root = rx.State(_reflex_internal_init=True)
+    state = root.get_substate(ListOwnerState.get_full_name().split("."))
+    state._limit_items = 20
+    state._current_page = 3  # верхній видимий індекс = 40
+
+    # Невалідні значення та незмінений ліміт не викликають _reload_list
+    state.apply_viewport_page_size(0)
+    state.apply_viewport_page_size(-5)
+    state.apply_viewport_page_size(20)
+    assert reloads == []
+
+    # Зменшення до 10 зберігає верхню видиму позицію (індекс 40 -> сторінка 5)
+    state.apply_viewport_page_size(10)
+    assert state._limit_items == 10
+    assert state._current_page == 5
+    assert state._resolve_initial_limit(20) == 10
+
+    # Кламп нижньої (4) і верхньої (100) меж
+    state.apply_viewport_page_size(2)
+    assert state._limit_items == 4
+    state.apply_viewport_page_size(500)
+    assert state._limit_items == 100
+    assert len(reloads) == 3
+
+
+def test_lookup_row_click_rbac_dispatch(monkeypatch):
+    import reflex as rx
+
+    from TrifleSklad.services.catalog_dto import NdsRateRow, PaymentTypeRow
+    from TrifleSklad.states.app import AppState
+    from TrifleSklad.states.nds_rate import ListNdsRateState
+    from TrifleSklad.states.payment_type import ListPaymentTypeState
+
+    monkeypatch.setattr(ListPaymentTypeState, "_load_history", lambda self, rec_id: None)
+    monkeypatch.setattr(ListNdsRateState, "_load_history", lambda self, rec_id: None)
+
+    root = rx.State(_reflex_internal_init=True)
+    app = root.get_substate(AppState.get_full_name().split("."))
+    app.auth_token = models.AuthToken(token="tok-lookup", id_user="tester")
+    app.user = models.User(login="tester", id_worker=1, salt="s", password_hash="h")
+
+    pt = root.get_substate(ListPaymentTypeState.get_full_name().split("."))
+    pt.items = [PaymentTypeRow(id=7, title="Безготівка", description="Рахунок", is_default=True)]
+
+    # 1. Без прав клік по рядку не відкриває модалки
+    app.user_actions = [str(Action.PAYMENT_TYPE_LIST)]
+    pt.on_row_click(7, "Безготівка")
+    assert pt.form_open is False and pt.history_open is False
+
+    # 2. Лише з історією відкривається модалка історії
+    app.user_actions = [str(Action.PAYMENT_TYPE_LIST), str(Action.PAYMENT_TYPE_HISTORY)]
+    pt.on_row_click(7, "Безготівка")
+    assert pt.history_open is True and pt.form_open is False
+
+    # 3. За наявності права редагування пріоритетно відкривається модалка редагування
+    pt.history_open = False
+    app.user_actions = [
+        str(Action.PAYMENT_TYPE_LIST),
+        str(Action.PAYMENT_TYPE_HISTORY),
+        str(Action.PAYMENT_TYPE_EDIT),
+    ]
+    pt.on_row_click(7, "Безготівка")
+    assert pt.form_open is True and pt.form_mode == "edit" and pt.form_id == 7
+
+    nds = root.get_substate(ListNdsRateState.get_full_name().split("."))
+    nds.items = [NdsRateRow(id=3, title="ПДВ 20%", rate=20.0, rate_label="20")]
+    app.user_actions = [str(Action.NDS_RATES_LIST), str(Action.NDS_RATES_HISTORY)]
+    nds.on_row_click(3, "ПДВ 20%")
+    assert nds.history_open is True and nds.form_open is False
+
+    nds.history_open = False
+    app.user_actions = [str(Action.NDS_RATES_LIST), str(Action.NDS_RATES_EDIT)]
+    nds.on_row_click(3, "ПДВ 20%")
+    assert nds.form_open is True and nds.form_mode == "edit" and nds.form_id == 3
+
+

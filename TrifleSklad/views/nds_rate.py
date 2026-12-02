@@ -52,7 +52,10 @@ def _table_row(item: NdsRateRow) -> rx.Component:
                             color_scheme="gray",
                             size="1",
                             type="button",
-                            on_click=ListNdsRateState.open_history_modal(item.id, item.title),
+                            on_click=[
+                                rx.stop_propagation,
+                                ListNdsRateState.open_history_modal(item.id, item.title),
+                            ],
                         ),
                         content="Історія змін",
                     ),
@@ -65,7 +68,10 @@ def _table_row(item: NdsRateRow) -> rx.Component:
                             variant="ghost",
                             size="1",
                             type="button",
-                            on_click=ListNdsRateState.open_edit_modal(item.id),
+                            on_click=[
+                                rx.stop_propagation,
+                                ListNdsRateState.open_edit_modal(item.id),
+                            ],
                         ),
                         content="Редагувати",
                     ),
@@ -79,7 +85,10 @@ def _table_row(item: NdsRateRow) -> rx.Component:
                             color_scheme="red",
                             size="1",
                             type="button",
-                            on_click=ListNdsRateState.open_delete_modal(item.id, item.title),
+                            on_click=[
+                                rx.stop_propagation,
+                                ListNdsRateState.open_delete_modal(item.id, item.title),
+                            ],
                         ),
                         content="Видалити",
                     ),
@@ -90,7 +99,10 @@ def _table_row(item: NdsRateRow) -> rx.Component:
             width="1%",
             white_space="nowrap",
         ),
-        _hover={"background_color": rx.color("accent", 2)},
+        align="center",
+        cursor=rx.cond(ListNdsRateState.can_click_row, "pointer", "default"),
+        _hover=catalog_ui.ROW_HOVER_STYLE,
+        on_click=ListNdsRateState.on_row_click(item.id, item.title),
     )
 
 
@@ -103,6 +115,7 @@ def _table() -> rx.Component:
                 rx.table.column_header_cell("Опис", color=rx.color("accent", 2)),
                 rx.table.column_header_cell("Постачань", color=rx.color("accent", 2)),
                 rx.table.column_header_cell("Дії", align="right", color=rx.color("accent", 2), width="1%"),
+                align="center",
             ),
             background_color=rx.color("accent", 9),
         ),
