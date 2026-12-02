@@ -1,23 +1,147 @@
-from typing import Optional, Sequence
+from typing import List, Optional, Tuple
 
 import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
 from TrifleSklad.models import Owner
+from TrifleSklad.movement.list_mixin import SCROLL_TOP_SCRIPT
+from TrifleSklad.services.catalog_dto import OwnerRow, StorageBreakdownRow, UnitDetailRow
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
+from TrifleSklad.states.catalog_inspector_mixin import CatalogInspectorMixin
 
 
-class ListOwnerState(AppState):
-    items: Optional[Sequence[Owner]] = None
+class ListOwnerState(CatalogInspectorMixin, AppState):
+    HISTORY_TABLE = "owners"
+    HISTORY_ACTION = Action.OWNERS_HISTORY
+    HISTORY_DETAIL_ACTION = Action.OWNERS_HISTORY_DETAIL
+    DEFAULT_SORT_SPECS = [("title", "asc")]
+    DEFAULT_DRAWER_TAB = "units"
+
     in_progress: bool = True
+    items: List[OwnerRow] = []
+    search_str: str = ""
+    chip_filter: str = "all"
+
+    selected_item: Optional[OwnerRow] = None
+    drawer_units: List[UnitDetailRow] = []
+    drawer_units_has_more: bool = False
+    drawer_units_offset: int = 0
+    drawer_units_search: str = ""
+    drawer_breakdown: List[StorageBreakdownRow] = []
 
     @rx.var
     def has_items(self) -> bool:
-        return self.items is not None and len(self.items) > 0
+        return len(self.items) > 0
+
+    @rx.var
+    def has_active_filters(self) -> bool:
+        return bool(self.search_str.strip()) or self.chip_filter != "all"
+
+    @rx.var
+    def can_view_products(self) -> bool:
+        return Action.PRODUCTS_VIEW in self.user_actions
+
+    @rx.var
+    def can_view_units_report(self) -> bool:
+        return Action.REPORTS_UNITS in self.user_actions
+
+    @rx.var
+    def drawer_title(self) -> str:
+        return self.selected_item.title if self.selected_item is not None else ""
+
+    @rx.var
+    def drawer_subtitle(self) -> str:
+        if self.selected_item is None:
+            return ""
+        return f"Позицій: {self.selected_item.catalog_positions_count} • Одиниць: {self.selected_item.units_count}"
+
+    @rx.var
+    def drawer_positions_count(self) -> int:
+        return self.selected_item.catalog_positions_count if self.selected_item is not None else 0
+
+    @rx.var
+    def drawer_units_count(self) -> int:
+        return self.selected_item.units_count if self.selected_item is not None else 0
+
+    @rx.var
+    def drawer_storages_count(self) -> int:
+        return self.selected_item.storages_count if self.selected_item is not None else 0
+
+    @rx.var
+    def drawer_excluded_count(self) -> int:
+        return self.selected_item.excluded_count if self.selected_item is not None else 0
+
+    @rx.var
+    def drawer_is_default(self) -> bool:
+        return bool(self.selected_item.is_default) if self.selected_item is not None else False
+
+    @rx.var
+    def drawer_description(self) -> str:
+        return (self.selected_item.description or "—") if self.selected_item is not None else "—"
+
+    def _reload_list(self) -> None:
+        self.total_count, self._all_pages, self.items = OwnerService().get_page_with_stats(
+            search_str=self.search_str,
+            chip_filter=self.chip_filter,
+            sort_specs=self.sort_specs,
+            page=self._current_page,
+            limit=self._limit_items,
+        )
+        if self._current_page > self._all_pages:
+            self._current_page = self._all_pages
+
+    def _reset_drawer_payload(self) -> None:
+        self.drawer_units = []
+        self.drawer_units_has_more = False
+        self.drawer_units_offset = 0
+        self.drawer_units_search = ""
+        self.drawer_breakdown = []
+        self.history_entries = []
+        self.history_has_more = False
+
+    def _load_drawer_units(self, *, reset: bool) -> None:
+        if self.selected_id <= 0:
+            return
+        offset = 0 if reset else self.drawer_units_offset
+        rows, has_more = OwnerService().get_owner_units(
+            self.selected_id,
+            search=self.drawer_units_search,
+            limit=self.DRAWER_UNITS_LIMIT,
+            offset=offset,
+        )
+        if reset:
+            self.drawer_units = rows
+            self.drawer_units_offset = len(rows)
+        else:
+            self.drawer_units = self.drawer_units + rows
+            self.drawer_units_offset = offset + len(rows)
+        self.drawer_units_has_more = has_more
+
+    def _load_drawer_tab(self, tab: str) -> None:
+        if tab == "units":
+            self._load_drawer_units(reset=True)
+        elif tab == "summary":
+            self.drawer_breakdown = OwnerService().get_owner_storage_breakdown(self.selected_id)
+        elif tab == "history":
+            self._load_history(self.selected_id)
+
+    def _check_can_delete(self, item_id: int) -> Tuple[bool, str]:
+        return OwnerService().can_delete(item_id)
+
+    def _execute_delete(self, item_id: int) -> bool:
+        actor = self.user.login if self.user is not None else ""
+        return OwnerService().delete_one(item_id, actor)
+
+    async def _after_delete_refresh(self) -> None:
+        from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+        sidebar = await self.get_state(CatalogSidebarState)
+        sidebar.refresh_sidebar()
 
     @rx.event
     def on_load(self):
@@ -27,13 +151,94 @@ class ListOwnerState(AppState):
             return
         try:
             self.in_progress = True
-            self.items = OwnerService().get_list_items()
+            self._limit_items = SettingsService.get_int("default_page_size")
+            is_returning = self._consume_return_flag()
+            if not is_returning:
+                self._initialized = True
+                self.sort_specs = [("title", "asc")]
+                self.search_str = ""
+                self.chip_filter = "all"
+                self._current_page = 1
+                self.is_drawer_open = False
+                self.selected_id = 0
+                self.selected_item = None
+                self._loaded_drawer_tabs = []
+                self._reset_drawer_payload()
+
+            self._reload_list()
+
+            if is_returning and self.is_drawer_open and self.selected_id > 0:
+                matched = next((r for r in self.items if r.id == self.selected_id), None)
+                if matched is not None:
+                    self.selected_item = matched
+                self._loaded_drawer_tabs = []
+                self._load_drawer_tab(self.active_drawer_tab)
+                self._loaded_drawer_tabs = [self.active_drawer_tab]
+
             self.in_progress = False
         except Exception:
+            self.in_progress = False
             yield rx.toast.error("Під час виконання запиту сталася помилка. Спробуйте знову.")
 
     @rx.event
+    def set_search_str(self, value: str):
+        self.search_str = value
+        self._current_page = 1
+        self._reload_list()
+
+    @rx.event
+    def set_chip_filter(self, chip: str):
+        self.chip_filter = chip
+        self._current_page = 1
+        self._reload_list()
+
+    @rx.event
+    def reset_all_filters(self):
+        self.search_str = ""
+        self.chip_filter = "all"
+        self.sort_specs = [("title", "asc")]
+        self._current_page = 1
+        self._reload_list()
+        return rx.call_script(SCROLL_TOP_SCRIPT)
+
+    @rx.event
+    def open_row_drawer(self, item_id: int):
+        row = next((r for r in self.items if r.id == item_id), None)
+        if row is not None:
+            self.selected_item = row
+        self._open_drawer_for(item_id, self.DEFAULT_DRAWER_TAB)
+
+    @rx.event
+    def set_drawer_units_search(self, value: str):
+        self.drawer_units_search = value
+        self._load_drawer_units(reset=True)
+
+    @rx.event
+    def load_more_drawer_units(self):
+        if self.drawer_units_has_more:
+            self._load_drawer_units(reset=False)
+
+    @rx.event
+    def open_view_360(self, item_id: int):
+        self._keep_drawer_on_return = True
+        return rx.redirect(f"{routes.CATALOG_OWNERS_VIEW_ID}{item_id}")
+
+    @rx.event
+    def open_edit_form(self, item_id: int):
+        self._keep_drawer_on_return = True
+        return rx.redirect(f"{routes.CATALOG_OWNERS_EDIT_ID}{item_id}")
+
+    @rx.event
+    def request_delete_selected(self):
+        if not self.has_permission(Action.OWNERS_DELETE):
+            return rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
+        if self.selected_item is None:
+            return
+        self._prepare_delete_dialog(self.selected_item.id, self.selected_item.title)
+
+    @rx.event
     def on_click_add(self):
+        self._keep_drawer_on_return = True
         return rx.redirect(routes.CATALOG_OWNERS_ADD)
 
 
@@ -74,7 +279,7 @@ class AddOwnerState(AppState):
         self.item.is_default = value
 
     @rx.event
-    def on_save(self):
+    async def on_save(self):
         if not self.has_permission(Action.OWNERS_CREATE):
             yield rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
             return
@@ -82,7 +287,12 @@ class AddOwnerState(AppState):
             yield rx.toast.warning("Поле назви повинно бути заповненим!")
             return
         try:
-            self.item = OwnerService().add_one(self.item, self.user.login)
+            actor = self.user.login if self.user is not None else ""
+            self.item = OwnerService().add_one(self.item, actor)
+            from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+            sidebar = await self.get_state(CatalogSidebarState)
+            sidebar.refresh_sidebar()
             yield rx.toast.success("Власника додано!")
             yield rx.redirect(routes.CATALOG_OWNERS_VIEW_ID + str(self.item.id), replace=True)
         except ServiceError as e:
@@ -141,7 +351,7 @@ class EditOwnerState(AppState):
         self.item.is_default = value
 
     @rx.event
-    def on_save(self):
+    async def on_save(self):
         if not self.has_permission(Action.OWNERS_EDIT):
             yield rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
             return
@@ -149,7 +359,12 @@ class EditOwnerState(AppState):
             yield rx.toast.warning("Поле назви повинно бути заповненим!")
             return
         try:
-            self.item = OwnerService().edit_one(self.item, self.user.login)
+            actor = self.user.login if self.user is not None else ""
+            self.item = OwnerService().edit_one(self.item, actor)
+            from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+            sidebar = await self.get_state(CatalogSidebarState)
+            sidebar.refresh_sidebar()
             yield rx.toast.success("Власника змінено!")
             yield rx.redirect(routes.CATALOG_OWNERS_VIEW_ID + str(self.item.id), replace=True)
         except ServiceError as e:
@@ -166,17 +381,72 @@ class ViewOwnerState(AuditHistoryMixin, AppState):
     item: Optional[Owner] = None
     in_process: bool = True
 
+    active_tab: str = "units"
+    _loaded_tabs: List[str] = []
+
+    stat_positions_count: int = 0
+    stat_units_count: int = 0
+    stat_storages_count: int = 0
+    stat_excluded_count: int = 0
+
+    unit_rows: List[UnitDetailRow] = []
+    units_has_more: bool = False
+    units_offset: int = 0
+    units_search: str = ""
+    breakdown_rows: List[StorageBreakdownRow] = []
+
+    delete_dialog_open: bool = False
+    delete_allowed: bool = False
+    delete_blocked_reason: str = ""
+
     @rx.var
     def title(self) -> str:
         return self.item.title if self.item is not None and self.item.title is not None else ""
 
     @rx.var
     def description(self) -> str:
-        return self.item.description if self.item is not None and self.item.description is not None else ""
+        return (self.item.description or "—") if self.item is not None else "—"
 
     @rx.var
     def is_default(self) -> bool:
         return bool(self.item.is_default) if self.item is not None else False
+
+    @rx.var
+    def can_view_products(self) -> bool:
+        return Action.PRODUCTS_VIEW in self.user_actions
+
+    @rx.var
+    def can_view_units_report(self) -> bool:
+        return Action.REPORTS_UNITS in self.user_actions
+
+    def _load_units(self, *, reset: bool) -> None:
+        if self.item is None:
+            return
+        offset = 0 if reset else self.units_offset
+        rows, has_more = OwnerService().get_owner_units(
+            self.item.id,
+            search=self.units_search,
+            limit=50,
+            offset=offset,
+        )
+        if reset:
+            self.unit_rows = rows
+            self.units_offset = len(rows)
+        else:
+            self.unit_rows = self.unit_rows + rows
+            self.units_offset = offset + len(rows)
+        self.units_has_more = has_more
+
+    def _ensure_tab_loaded(self, tab: str) -> None:
+        if self.item is None or tab in self._loaded_tabs:
+            return
+        if tab == "units":
+            self._load_units(reset=True)
+        elif tab == "storages":
+            self.breakdown_rows = OwnerService().get_owner_storage_breakdown(self.item.id)
+        elif tab == "history":
+            self._load_history(self.item.id)
+        self._loaded_tabs = self._loaded_tabs + [tab]
 
     @rx.event
     def on_load(self, id: str = ""):
@@ -187,16 +457,50 @@ class ViewOwnerState(AuditHistoryMixin, AppState):
             return
         try:
             self.in_process = True
-            self.item = OwnerService().get_by_id(int(id))
-            self.in_process = False
+            svc = OwnerService()
+            self.item = svc.get_by_id(int(id))
             if self.item is None:
+                self.in_process = False
                 yield rx.redirect(routes.CATALOG_OWNERS)
                 yield rx.toast.error("Запис не було знайдено")
                 return
-            self._load_history(self.item.id)
+
+            self.active_tab = "units"
+            self._loaded_tabs = []
+            self.units_search = ""
+            self.unit_rows = []
+            self.breakdown_rows = []
+            self.history_entries = []
+            self.history_has_more = False
+
+            (
+                self.stat_positions_count,
+                self.stat_units_count,
+                self.stat_storages_count,
+                self.stat_excluded_count,
+            ) = svc.get_owner_summary_stats(self.item.id)
+            self._ensure_tab_loaded("units")
+            self.in_process = False
         except Exception:
             self.in_process = False
             yield rx.toast.error("Під час виконання запиту сталася помилка. Спробуйте знову.")
+
+    @rx.event
+    def set_active_tab(self, tab: str):
+        if not tab:
+            return
+        self.active_tab = tab
+        self._ensure_tab_loaded(tab)
+
+    @rx.event
+    def set_units_search(self, value: str):
+        self.units_search = value
+        self._load_units(reset=True)
+
+    @rx.event
+    def load_more_units(self):
+        if self.units_has_more:
+            self._load_units(reset=False)
 
     @rx.event
     def on_click_edit(self):
@@ -205,18 +509,46 @@ class ViewOwnerState(AuditHistoryMixin, AppState):
         return rx.redirect(routes.CATALOG_OWNERS_EDIT_ID + str(self.item.id))
 
     @rx.event
-    def on_click_delete(self):
+    def open_delete_dialog(self):
+        if not self.has_permission(Action.OWNERS_DELETE):
+            return rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
+        if self.item is None:
+            return
+        allowed, reason = OwnerService().can_delete(self.item.id)
+        self.delete_allowed = allowed
+        self.delete_blocked_reason = reason
+        self.delete_dialog_open = True
+
+    @rx.event
+    def set_delete_dialog_open(self, value: bool):
+        self.delete_dialog_open = value
+
+    @rx.event
+    async def on_click_delete(self):
         if not self.has_permission(Action.OWNERS_DELETE):
             yield rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
             return
         if self.item is None:
             return
+        actor = self.user.login if self.user is not None else ""
         try:
-            if OwnerService().delete_one(self.item.id, self.user.login):
-                yield rx.toast.success("Власника видалено!")
-                yield ListOwnerState.on_load()
-                yield rx.redirect(routes.CATALOG_OWNERS)
-            else:
-                yield rx.toast.error("Помилка! Власника не знайдено.")
+            ok = OwnerService().delete_one(self.item.id, actor)
         except ServiceError as e:
             yield rx.toast.warning(str(e))
+            return
+        except Exception:
+            yield rx.toast.error("Під час видалення сталася помилка.")
+            return
+
+        if ok:
+            self.delete_dialog_open = False
+            from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+            sidebar = await self.get_state(CatalogSidebarState)
+            sidebar.refresh_sidebar()
+            list_state = await self.get_state(ListOwnerState)
+            list_state._reload_list()
+            yield rx.toast.success("Власника видалено!")
+            yield rx.redirect(routes.CATALOG_OWNERS)
+        else:
+            yield rx.toast.error("Помилка! Власника не знайдено.")

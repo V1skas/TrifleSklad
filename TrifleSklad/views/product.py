@@ -2,8 +2,15 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.models import ProductCatalog
-from TrifleSklad.movement.list_components import pagination
+from TrifleSklad.movement.list_components import pagination, sortable_column_header
+from TrifleSklad.services.catalog_dto import (
+    CatalogMovementRow,
+    CatalogProductRow,
+    CatalogUnitRow,
+    StorageBreakdownRow,
+    UnitDetailRow,
+)
+from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
 from TrifleSklad.states.product import (
     ALL,
     AddProductsState,
@@ -12,107 +19,604 @@ from TrifleSklad.states.product import (
     ViewProductsState,
 )
 from TrifleSklad.views.auth import require_login
-from TrifleSklad.views.templates import controls
+from TrifleSklad.views.templates import catalog_ui, controls
 from TrifleSklad.views.templates.history import history_block
-from TrifleSklad.views.templates.layouts import field_row, header_subpage, page_wrapper, titled_section
+from TrifleSklad.views.templates.layouts import header_subpage, page_wrapper, titled_section
+
+_PRODUCT_CHIPS = [
+    ("all", "Усі"),
+    ("in_stock", "В наявності"),
+    ("zero", "Нульовий залишок"),
+    ("uniq", "З серійним номером"),
+    ("divisible", "Подільні"),
+    ("excluded", "Є поза обліком"),
+]
+
+_QUICK_UNITS = ("шт", "м", "уп", "компл", "кг", "л")
 
 
-def _bool_badge(value) -> rx.Component:
-    return rx.cond(
-        value,
-        rx.badge("Так", color_scheme="grass", variant="soft"),
-        rx.badge("Ні", color_scheme="gray", variant="soft"),
-    )
-
-
-def _table_row(item: ProductCatalog) -> rx.Component:
-    return rx.table.row(
-        rx.table.row_header_cell(item.title, align="left"),
-        rx.table.cell(item.category.title),
-        rx.table.cell(item.unit),
-        rx.table.cell(_bool_badge(item.divisible)),
-        rx.table.cell(
-            rx.cond(
-                item.no_fixed_capacity,
-                rx.text("∞"),
-                rx.cond(item.divisible, rx.text(ListProductsState.capacity_labels[item.id]), rx.text("-")),
-            )
+def _params_cell(item: CatalogProductRow) -> rx.Component:
+    return rx.flex(
+        rx.cond(
+            item.uniq,
+            catalog_ui.status_badge("accent", "hash", "SN"),
         ),
-        rx.table.cell(_bool_badge(item.uniq)),
-        on_click=rx.redirect(routes.CATALOG_PRODUCTS_VIEW_ID + item.id.to_string()),
-        cursor="pointer",
-        _hover={"background_color": rx.color("accent", 3)},
+        rx.cond(
+            item.divisible,
+            catalog_ui.status_badge(
+                "neutral",
+                "scissors",
+                rx.cond(
+                    item.no_fixed_capacity,
+                    f"Подільний: ∞ {item.unit}".strip(),
+                    f"Подільний: {item.capacity_label} {item.unit}".strip(),
+                ),
+            ),
+        ),
+        rx.cond(
+            item.has_excluded,
+            catalog_ui.status_badge("warning", "eye-off", "Поза обліком"),
+        ),
+        rx.cond(
+            (~item.uniq) & (~item.divisible) & (~item.has_excluded),
+            rx.text("Стандартний", size="1", color="gray"),
+        ),
+        wrap="wrap",
+        spacing="1",
+        align="center",
     )
 
 
-def _table() -> rx.Component:
+def _product_table_row(item: CatalogProductRow) -> rx.Component:
+    is_selected = ListProductsState.is_drawer_open & (ListProductsState.selected_id == item.id)
+    return rx.table.row(
+        rx.table.row_header_cell(
+            rx.vstack(
+                rx.text(item.title, weight="medium", size="2"),
+                rx.cond(
+                    item.description != "",
+                    rx.text(
+                        item.description,
+                        size="1",
+                        color="gray",
+                        overflow="hidden",
+                        text_overflow="ellipsis",
+                        white_space="nowrap",
+                        max_width="22rem",
+                    ),
+                ),
+                spacing="0",
+                align="start",
+            ),
+            align="left",
+        ),
+        rx.table.cell(rx.text(item.category_title, size="2")),
+        rx.table.cell(_params_cell(item)),
+        rx.table.cell(
+            rx.vstack(
+                rx.text(
+                    item.total_stock_label,
+                    size="2",
+                    weight="medium",
+                    color=rx.cond(
+                        item.total_stock > 0,
+                        rx.color("grass", 11),
+                        rx.color("gray", 9),
+                    ),
+                ),
+                rx.text(f"од.: {item.units_count_label}", size="1", color="gray"),
+                spacing="0",
+                align="start",
+            ),
+            white_space="nowrap",
+        ),
+        rx.cond(
+            ~ListProductsState.is_drawer_open,
+            rx.table.cell(rx.badge(item.storages_count.to_string(), variant="soft", size="1")),
+        ),
+        rx.table.cell(
+            rx.hstack(
+                rx.cond(
+                    ListProductsState.get_user_actions.contains(Action.PRODUCTS_VIEW),
+                    rx.tooltip(
+                        rx.icon_button(
+                            rx.icon("external-link", size=14),
+                            variant="ghost",
+                            size="1",
+                            type="button",
+                            on_click=[
+                                rx.stop_propagation,
+                                ListProductsState.open_view_360(item.id),
+                            ],
+                        ),
+                        content="Картка 360°",
+                    ),
+                ),
+                spacing="1",
+                justify="end",
+            ),
+            width="1%",
+            white_space="nowrap",
+        ),
+        background_color=rx.cond(is_selected, rx.color("accent", 3), "transparent"),
+        on_click=ListProductsState.open_row_drawer(item.id),
+        cursor="pointer",
+        _hover={"background_color": rx.color("accent", 2)},
+    )
+
+
+def _products_table() -> rx.Component:
     return rx.table.root(
         rx.table.header(
             rx.table.row(
-                rx.table.column_header_cell("Назва", align="left", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Категорія", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Одиниця виміру", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Подільний", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Місткість", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Серійний номер", color=rx.color("accent", 2)),
+                sortable_column_header("Назва", "title", ListProductsState, align="left"),
+                sortable_column_header("Категорія", "category", ListProductsState),
+                rx.table.column_header_cell("Параметри", color=rx.color("accent", 2)),
+                sortable_column_header("Залишок", "total_stock", ListProductsState),
+                rx.cond(
+                    ~ListProductsState.is_drawer_open,
+                    sortable_column_header("Об'єктів", "storages_count", ListProductsState),
+                ),
+                rx.table.column_header_cell("", width="1%"),
             ),
             background_color=rx.color("accent", 9),
         ),
-        rx.table.body(
-            rx.foreach(ListProductsState.items, _table_row),
-        ),
+        rx.table.body(rx.foreach(ListProductsState.items, _product_table_row)),
         variant="surface",
         width="100%",
     )
 
 
-def _filter_shell() -> rx.Component:
-    return controls.filter_shell(
-        ListProductsState.is_filter_open,
-        controls.filter_grid(
-            controls.filter_group(
-                "Пошук",
-                controls.search_field(
-                    rx.input.slot(rx.icon("search")),
-                    placeholder="Назва товару",
-                    value=ListProductsState.get_search_str,
-                    on_change=ListProductsState.set_search_str,
-                    width="100%",
-                ),
-            ),
-            controls.filter_group(
-                "Категорія",
-                rx.select.root(
-                    # width — на trigger, не на root (rx.select.root не рендерить
-                    # власний стилізовний DOM-елемент).
-                    rx.select.trigger(placeholder="Усі категорії", width="100%"),
-                    rx.select.content(
-                        rx.select.item("Усі категорії", value=ALL),
-                        rx.foreach(
-                            ListProductsState.list_categories,
-                            lambda c: rx.select.item(c[0], value=c[1]),
-                        ),
-                        width="100%",
+def _unit_mode_row(row: CatalogUnitRow) -> rx.Component:
+    return rx.table.row(
+        rx.table.row_header_cell(row.id.to_string(), width="1%", white_space="nowrap"),
+        rx.table.cell(rx.text(row.catalog_title, weight="medium", size="2")),
+        rx.table.cell(
+            rx.hstack(
+                rx.text(row.serial_number, size="2"),
+                rx.cond(
+                    row.has_serial,
+                    rx.icon_button(
+                        rx.icon("copy", size=12),
+                        variant="ghost",
+                        color_scheme="gray",
+                        size="1",
+                        type="button",
+                        on_click=[
+                            rx.stop_propagation,
+                            rx.set_clipboard(row.serial_number),
+                            rx.toast.info("Серійний номер скопійовано"),
+                        ],
                     ),
-                    value=ListProductsState.filter_category_id,
-                    on_change=ListProductsState.set_filter_category_id,
+                ),
+                spacing="1",
+                align="center",
+            ),
+            white_space="nowrap",
+        ),
+        rx.table.cell(rx.text(row.remain_label, size="2"), white_space="nowrap"),
+        rx.table.cell(rx.text(row.storage_title, size="2")),
+        rx.table.cell(rx.text(row.owner_title, size="2")),
+        rx.table.cell(
+            rx.cond(
+                row.excluded_from_accounting,
+                catalog_ui.status_badge("warning", "eye-off", "Поза обліком"),
+                catalog_ui.status_badge("positive", "check", "В обліку"),
+            ),
+            width="1%",
+            white_space="nowrap",
+        ),
+        on_click=rx.cond(
+            ListProductsState.can_view_units_report,
+            ListProductsState.open_unit_view(row.id),
+            ListProductsState.open_view_360(row.catalog_id),
+        ),
+        cursor="pointer",
+        _hover={"background_color": rx.color("accent", 2)},
+    )
+
+
+def _units_mode_table() -> rx.Component:
+    return rx.table.root(
+        rx.table.header(
+            rx.table.row(
+                sortable_column_header("ID", "id", ListProductsState, width="1%", white_space="nowrap"),
+                sortable_column_header("Позиція", "title", ListProductsState),
+                sortable_column_header("Серійний номер", "serial_number", ListProductsState),
+                sortable_column_header("Залишок", "count", ListProductsState),
+                sortable_column_header("Об'єкт", "storage", ListProductsState),
+                sortable_column_header("Власник", "owner", ListProductsState),
+                sortable_column_header("Облік", "excluded", ListProductsState),
+            ),
+            background_color=rx.color("accent", 9),
+        ),
+        rx.table.body(rx.foreach(ListProductsState.unit_items, _unit_mode_row)),
+        variant="surface",
+        width="100%",
+    )
+
+
+def _drawer_unit_row(row: UnitDetailRow) -> rx.Component:
+    return rx.card(
+        rx.vstack(
+            rx.hstack(
+                rx.text(
+                    rx.cond(row.serial_number != "", f"SN: {row.serial_number}", f"ID #{row.id}"),
+                    size="2",
+                    weight="bold",
+                ),
+                rx.cond(
+                    row.serial_number != "",
+                    rx.icon_button(
+                        rx.icon("copy", size=12),
+                        variant="ghost",
+                        color_scheme="gray",
+                        size="1",
+                        type="button",
+                        on_click=[
+                            rx.set_clipboard(row.serial_number),
+                            rx.toast.info("Серійний номер скопійовано"),
+                        ],
+                    ),
+                ),
+                rx.spacer(),
+                rx.badge(row.remain_label, variant="soft", color_scheme="blue", size="1"),
+                align="center",
+                width="100%",
+            ),
+            rx.hstack(
+                rx.text(f"{row.storage_title} • {row.owner_title}", size="1", color="gray"),
+                rx.spacer(),
+                rx.cond(
+                    row.excluded_from_accounting,
+                    catalog_ui.status_badge("warning", "eye-off", "Поза обліком"),
+                ),
+                rx.cond(
+                    ListProductsState.can_view_units_report,
+                    rx.link(
+                        rx.text("Детальніше →", size="1"),
+                        href=row.unit_url,
+                    ),
+                ),
+                align="center",
+                width="100%",
+            ),
+            spacing="1",
+            width="100%",
+            align="stretch",
+        ),
+        variant="surface",
+        size="1",
+        width="100%",
+    )
+
+
+def _drawer_breakdown_row(row: StorageBreakdownRow) -> rx.Component:
+    return rx.table.row(
+        rx.table.cell(
+            rx.vstack(
+                rx.link(
+                    rx.text(row.storage_title, weight="medium", size="2"),
+                    href=row.storage_url,
+                ),
+                rx.text(f"{row.storage_type_label} • {row.owner_title}", size="1", color="gray"),
+                spacing="0",
+                align="start",
+            )
+        ),
+        rx.table.cell(
+            rx.vstack(
+                rx.text(row.total_count_label, weight="medium", size="2"),
+                rx.text(f"од.: {row.units_label}", size="1", color="gray"),
+                spacing="0",
+                align="end",
+            ),
+            align="right",
+            white_space="nowrap",
+        ),
+    )
+
+
+def _drawer_movement_row(row: CatalogMovementRow) -> rx.Component:
+    return rx.link(
+        rx.card(
+            rx.vstack(
+                rx.hstack(
+                    rx.badge(row.type_label, variant="soft", color_scheme="blue", size="1"),
+                    rx.text(f"#{row.id} • {row.date}", size="1", color="gray"),
+                    rx.spacer(),
+                    rx.badge(row.status_label, variant="soft", color_scheme="gray", size="1"),
+                    align="center",
                     width="100%",
                 ),
+                rx.text(row.route, size="2", weight="medium", color=rx.color("gray", 12)),
+                rx.text(f"Кількість: {row.qty_label}", size="1", color="gray"),
+                spacing="1",
+                width="100%",
+                align="stretch",
             ),
+            variant="surface",
+            size="1",
+            width="100%",
+            _hover={"background_color": rx.color("accent", 2)},
+        ),
+        href=row.url,
+        underline="none",
+        width="100%",
+    )
+
+
+def _product_drawer() -> rx.Component:
+    header_actions = rx.hstack(
+        rx.cond(
+            ListProductsState.get_user_actions.contains(Action.PRODUCTS_VIEW),
+            rx.button(
+                rx.icon("maximize-2", size=13),
+                "Картка 360°",
+                variant="soft",
+                size="1",
+                type="button",
+                on_click=ListProductsState.open_view_360(ListProductsState.selected_id),
+            ),
+        ),
+        rx.cond(
+            ListProductsState.get_user_actions.contains(Action.PRODUCTS_EDIT),
+            rx.button(
+                rx.icon("pencil", size=13),
+                "Редагувати",
+                variant="soft",
+                size="1",
+                type="button",
+                on_click=ListProductsState.open_edit_form(ListProductsState.selected_id),
+            ),
+        ),
+        rx.cond(
+            ListProductsState.get_user_actions.contains(Action.PRODUCTS_DELETE),
+            rx.icon_button(
+                rx.icon("trash-2", size=13),
+                variant="soft",
+                color_scheme="red",
+                size="1",
+                type="button",
+                on_click=ListProductsState.request_delete_selected,
+            ),
+        ),
+        wrap="wrap",
+        spacing="2",
+        width="100%",
+    )
+
+    units_tab = rx.vstack(
+        controls.search_field(
+            rx.input.slot(rx.icon("search", size=14)),
+            value=ListProductsState.drawer_units_search,
+            on_change=ListProductsState.set_drawer_units_search,
+            placeholder="Пошук за SN, об'єктом…",
+            width="100%",
+        ),
+        rx.select.root(
+            rx.select.trigger(placeholder="Усі об'єкти", width="100%"),
+            rx.select.content(
+                rx.select.item("Усі об'єкти", value=ALL),
+                rx.foreach(
+                    ListProductsState.drawer_storage_options,
+                    lambda opt: rx.select.item(opt[0], value=opt[1]),
+                ),
+                width="100%",
+            ),
+            value=ListProductsState.drawer_units_storage_id,
+            on_change=ListProductsState.set_drawer_units_storage_id,
+        ),
+        rx.cond(
+            ListProductsState.drawer_units.length() > 0,
+            rx.vstack(
+                rx.foreach(ListProductsState.drawer_units, _drawer_unit_row),
+                catalog_ui.load_more_button(
+                    ListProductsState.drawer_units_has_more,
+                    ListProductsState.load_more_drawer_units,
+                ),
+                spacing="2",
+                width="100%",
+                align="stretch",
+            ),
+            catalog_ui.empty_state(
+                "Одиниці відсутні",
+                "Не знайдено активних одиниць за поточними умовами.",
+                icon_name="package-open",
+            ),
+        ),
+        spacing="2",
+        width="100%",
+        align="stretch",
+    )
+
+    summary_tab = rx.vstack(
+        rx.data_list.root(
+            catalog_ui.data_row("Загальний залишок", ListProductsState.drawer_total_stock_label),
+            catalog_ui.data_row("Одиниць", ListProductsState.drawer_units_count_label),
+            catalog_ui.data_row("Об'єктів", ListProductsState.drawer_storages_count.to_string()),
+            catalog_ui.data_row("Місткість", ListProductsState.drawer_capacity_label),
+            catalog_ui.data_row("Опис", ListProductsState.drawer_description),
+            width="100%",
+        ),
+        rx.separator(size="4"),
+        rx.text("Розподіл за об'єктами", size="2", weight="bold"),
+        rx.cond(
+            ListProductsState.drawer_breakdown.length() > 0,
+            rx.table.root(
+                rx.table.body(
+                    rx.foreach(ListProductsState.drawer_breakdown, _drawer_breakdown_row)
+                ),
+                variant="surface",
+                size="1",
+                width="100%",
+            ),
+            rx.text("На балансі об'єктів немає активних залишків.", size="2", color="gray"),
+        ),
+        spacing="3",
+        width="100%",
+        align="stretch",
+    )
+
+    movements_tab = rx.cond(
+        ListProductsState.drawer_movements.length() > 0,
+        rx.vstack(
+            rx.foreach(ListProductsState.drawer_movements, _drawer_movement_row),
+            spacing="2",
+            width="100%",
+            align="stretch",
+        ),
+        catalog_ui.empty_state(
+            "Рухів не знайдено",
+            "За цією позицією ще не оформлювались документи руху.",
+            icon_name="arrow-left-right",
+        ),
+    )
+
+    tabs_root = rx.tabs.root(
+        rx.tabs.list(
+            rx.tabs.trigger("Одиниці", value="units"),
+            rx.tabs.trigger("Зведення", value="summary"),
+            rx.tabs.trigger("Рухи", value="movements"),
+            rx.cond(
+                ListProductsState.get_user_actions.contains(Action.PRODUCTS_HISTORY),
+                rx.tabs.trigger("Історія", value="history"),
+            ),
+            margin_bottom="0.75rem",
+        ),
+        rx.tabs.content(units_tab, value="units"),
+        rx.tabs.content(summary_tab, value="summary"),
+        rx.tabs.content(movements_tab, value="movements"),
+        rx.tabs.content(history_block(ListProductsState), value="history"),
+        value=ListProductsState.active_drawer_tab,
+        on_change=ListProductsState.set_drawer_tab,
+        width="100%",
+    )
+
+    return catalog_ui.inspector_drawer(
+        eyebrow="Позиція каталогу",
+        title=ListProductsState.drawer_title,
+        subtitle=ListProductsState.drawer_subtitle,
+        header_actions=header_actions,
+        tabs_root=tabs_root,
+        on_close=ListProductsState.close_drawer,
+        loading=ListProductsState.drawer_loading,
+    )
+
+
+def _breadcrumbs_bar() -> rx.Component:
+    return rx.cond(
+        ListProductsState.has_breadcrumbs,
+        rx.card(
+            rx.flex(
+                rx.icon("folder-tree", size=15, color=rx.color("accent", 10)),
+                rx.button(
+                    "Усі категорії",
+                    variant="ghost",
+                    size="1",
+                    type="button",
+                    on_click=ListProductsState.select_breadcrumb(ALL),
+                ),
+                rx.foreach(
+                    ListProductsState.breadcrumbs,
+                    lambda b: rx.hstack(
+                        rx.icon("chevron-right", size=13, color=rx.color("gray", 9)),
+                        rx.button(
+                            b[1],
+                            variant="ghost",
+                            size="1",
+                            type="button",
+                            on_click=ListProductsState.select_breadcrumb(b[0]),
+                        ),
+                        spacing="1",
+                        align="center",
+                    ),
+                ),
+                rx.spacer(),
+                rx.cond(
+                    CatalogSidebarState.can_manage_categories,
+                    rx.button(
+                        rx.icon("sliders-horizontal", size=13),
+                        "Налаштувати категорію",
+                        variant="soft",
+                        size="1",
+                        type="button",
+                        on_click=CatalogSidebarState.open_edit_category(
+                            ListProductsState.active_category_int
+                        ),
+                    ),
+                ),
+                wrap="wrap",
+                spacing="2",
+                align="center",
+                width="100%",
+            ),
+            variant="surface",
+            size="1",
+            width="100%",
         ),
     )
 
 
 def list_page_content() -> rx.Component:
-    return rx.vstack(
+    mode_switch = rx.segmented_control.root(
+        rx.segmented_control.item("Позиції", value="positions"),
+        rx.segmented_control.item("Одиниці та SN", value="units"),
+        value=ListProductsState.view_mode,
+        on_change=ListProductsState.set_view_mode,
+    )
+
+    main_table_block = rx.vstack(
         rx.cond(
             ListProductsState.has_items,
-            _table(),
-            controls.empty_placeholder(),
+            rx.cond(
+                ListProductsState.is_units_mode,
+                _units_mode_table(),
+                _products_table(),
+            ),
+            catalog_ui.empty_state(
+                "Записів не знайдено",
+                "Спробуйте змінити пошуковий запит, фільтр-чіп або обрати іншу категорію.",
+                icon_name="package-search",
+                action_label="Скинути фільтри",
+                on_action=ListProductsState.reset_all_filters,
+            ),
         ),
         pagination(ListProductsState),
         spacing="3",
         width="100%",
+    )
+
+    return rx.vstack(
+        _breadcrumbs_bar(),
+        catalog_ui.search_and_chips_bar(
+            search_value=ListProductsState.search_str,
+            on_search=ListProductsState.set_search_str,
+            placeholder="Пошук за назвою, описом, серійним номером або об'єктом…",
+            chips=_PRODUCT_CHIPS,
+            active_chip=ListProductsState.chip_filter,
+            on_chip=ListProductsState.set_chip_filter,
+            show_reset=ListProductsState.has_active_filters,
+            on_reset=ListProductsState.reset_all_filters,
+            right_slot=mode_switch,
+        ),
+        catalog_ui.split_workspace(
+            main_table_block,
+            _product_drawer(),
+            ListProductsState.is_drawer_open & (~ListProductsState.is_units_mode),
+        ),
+        catalog_ui.safe_delete_dialog(
+            is_open=ListProductsState.delete_dialog_open,
+            on_open_change=ListProductsState.set_delete_dialog_open,
+            title="Видалення позиції каталогу",
+            item_name=ListProductsState.delete_target_title,
+            can_delete=ListProductsState.delete_allowed,
+            blocked_reason=ListProductsState.delete_blocked_reason,
+            on_confirm=ListProductsState.confirm_delete,
+        ),
+        spacing="3",
+        width="100%",
+        align="stretch",
     )
 
 
@@ -121,11 +625,6 @@ def list_page() -> rx.Component:
     return page_wrapper(
         header_subpage(
             "Каталог ТМЦ",
-            controls.filter_toggle_button(
-                ListProductsState.is_filter_open,
-                ListProductsState.toggle_filter,
-                active=ListProductsState.has_active_filters,
-            ),
             rx.cond(
                 ListProductsState.get_user_actions.contains(Action.PRODUCTS_CREATE),
                 controls.button_primary("Створити", on_click=ListProductsState.on_click_add),
@@ -133,7 +632,6 @@ def list_page() -> rx.Component:
             width="100%",
         ),
         rx.skeleton(list_page_content(), loading=ListProductsState.in_progress, height="100%"),
-        filter_panel=_filter_shell(),
         on_mount=ListProductsState.on_load,
     )
 
@@ -144,11 +642,22 @@ def _create_category_dialog(state) -> rx.Component:
             controls.dialog_heading("Створення категорії"),
             rx.vstack(
                 rx.text("*Назва:", size="2"),
-                controls.input_field(value=state.new_category_title, on_change=state.set_new_category_title, width="100%"),
+                controls.input_field(
+                    value=state.new_category_title,
+                    on_change=state.set_new_category_title,
+                    width="100%",
+                ),
                 rx.text("Опис:", size="2"),
-                controls.text_area_field(value=state.new_category_description, on_change=state.set_new_category_description, width="100%"),
+                controls.text_area_field(
+                    value=state.new_category_description,
+                    on_change=state.set_new_category_description,
+                    width="100%",
+                ),
                 controls.dialog_footer(
-                    controls.dialog_cancel_button("Скасувати", on_click=state.set_create_category_open(False)),
+                    controls.dialog_cancel_button(
+                        "Скасувати",
+                        on_click=state.set_create_category_open(False),
+                    ),
                     controls.dialog_confirm_button("Створити", on_click=state.create_category),
                 ),
                 spacing="2",
@@ -171,7 +680,6 @@ def _category_select_row(state) -> rx.Component:
             ),
             value=state.category_id,
             on_change=state.set_category_id,
-            size="3",
             width="100%",
         ),
         rx.hstack(
@@ -203,22 +711,49 @@ def _units_datalist(state) -> rx.Component:
 
 
 def _form_fields(state, uniq_disabled: bool) -> rx.Component:
-    return rx.vstack(
+    return rx.grid(
         titled_section(
             "Основна інформація",
-            rx.text("*Назва", weight="medium"),
+            rx.text("*Назва", weight="medium", size="2"),
             controls.input_field(value=state.title, on_change=state.set_title, width="100%"),
-            rx.text("Опис", weight="medium"),
-            controls.text_area_field(value=state.description, on_change=state.set_description, width="100%"),
-            rx.text("*Категорія", weight="medium"),
+            rx.text("*Категорія", weight="medium", size="2"),
             _category_select_row(state),
-            rx.text("Одиниця виміру", weight="medium"),
-            controls.input_field(list="units-datalist", value=state.unit, on_change=state.set_unit, width="100%"),
+            rx.text("Одиниця виміру", weight="medium", size="2"),
+            controls.input_field(
+                list="units-datalist",
+                value=state.unit,
+                on_change=state.set_unit,
+                placeholder="Наприклад: шт, м, уп…",
+                width="100%",
+            ),
+            rx.flex(
+                *[
+                    rx.button(
+                        u,
+                        variant=rx.cond(state.unit == u, "solid", "soft"),
+                        color_scheme=rx.cond(state.unit == u, "blue", "gray"),
+                        size="1",
+                        radius="full",
+                        type="button",
+                        on_click=state.set_unit(u),
+                    )
+                    for u in _QUICK_UNITS
+                ],
+                wrap="wrap",
+                spacing="1",
+                width="100%",
+            ),
             _units_datalist(state),
+            rx.text("Опис", weight="medium", size="2"),
+            controls.text_area_field(
+                value=state.description,
+                on_change=state.set_description,
+                width="100%",
+            ),
         ),
         titled_section(
             "Параметри обліку",
-            rx.text("Місткість", weight="medium"),
+            rx.text("Місткість", weight="medium", size="2"),
             controls.input_field(
                 type="number",
                 min="0",
@@ -242,8 +777,6 @@ def _form_fields(state, uniq_disabled: bool) -> rx.Component:
                 size="3",
                 disabled=uniq_disabled or state.uniq,
             ),
-            # Тумблер доступний лише для подільного неунікального ТМЦ; на редагуванні
-            # не блокується — кількість завжди рахується за залишком (Product.count).
             rx.checkbox(
                 "Без фіксованої ємності",
                 checked=state.no_fixed_capacity,
@@ -251,9 +784,18 @@ def _form_fields(state, uniq_disabled: bool) -> rx.Component:
                 size="3",
                 disabled=state.uniq | ~state.divisible,
             ),
+            rx.callout.root(
+                rx.callout.icon(rx.icon("info")),
+                rx.callout.text(
+                    "Ознаки «Серійний номер» та «Подільний» фіксуються після створення, оскільки за ними формуються облікові одиниці на складах."
+                ),
+                color_scheme="blue",
+                variant="soft",
+            ),
         ),
-        spacing="3",
-        align="stretch",
+        columns=rx.breakpoints(initial="1", md="2"),
+        spacing="4",
+        align_items="stretch",
         width="100%",
     )
 
@@ -281,37 +823,328 @@ def edit_page() -> rx.Component:
             left=controls.button_back(routes.CATALOG_PRODUCTS, label="Скасувати"),
             width="100%",
         ),
-        # divisible/uniq заблоковані на редагуванні — одиниці вже могли бути
-        # створені за старою логікою (див. CLAUDE.md).
-        rx.skeleton(_form_fields(EditProductsState, uniq_disabled=True), loading=EditProductsState.in_process, height="100%"),
+        rx.skeleton(
+            _form_fields(EditProductsState, uniq_disabled=True),
+            loading=EditProductsState.in_process,
+            height="100%",
+        ),
+    )
+
+
+def _view_breakdown_row(row: StorageBreakdownRow) -> rx.Component:
+    return rx.table.row(
+        rx.table.row_header_cell(
+            rx.link(row.storage_title, href=row.storage_url),
+            align="left",
+        ),
+        rx.table.cell(row.storage_type_label),
+        rx.table.cell(row.owner_title),
+        rx.table.cell(rx.text(row.total_count_label, weight="medium")),
+        rx.table.cell(row.units_label),
+        rx.table.cell(
+            rx.cond(
+                row.excluded_count > 0,
+                catalog_ui.status_badge(
+                    "warning",
+                    "eye-off",
+                    f"{row.excluded_count} поза обліком",
+                ),
+                rx.text("—", color="gray"),
+            )
+        ),
+    )
+
+
+def _view_unit_row(row: UnitDetailRow) -> rx.Component:
+    return rx.table.row(
+        rx.table.row_header_cell(row.id.to_string(), width="1%", white_space="nowrap"),
+        rx.table.cell(
+            rx.cond(
+                row.serial_number != "",
+                rx.hstack(
+                    rx.text(row.serial_number),
+                    rx.icon_button(
+                        rx.icon("copy", size=12),
+                        variant="ghost",
+                        color_scheme="gray",
+                        size="1",
+                        type="button",
+                        on_click=[
+                            rx.set_clipboard(row.serial_number),
+                            rx.toast.info("Серійний номер скопійовано"),
+                        ],
+                    ),
+                    spacing="1",
+                    align="center",
+                ),
+                rx.text("—", color="gray"),
+            )
+        ),
+        rx.table.cell(row.remain_label),
+        rx.table.cell(row.storage_title),
+        rx.table.cell(row.owner_title),
+        rx.table.cell(
+            rx.cond(
+                row.excluded_from_accounting,
+                catalog_ui.status_badge("warning", "eye-off", "Поза обліком"),
+                catalog_ui.status_badge("positive", "check", "В обліку"),
+            )
+        ),
+        rx.table.cell(
+            rx.cond(
+                ViewProductsState.can_view_units_report,
+                rx.link("Картка од. →", href=row.unit_url),
+                rx.text("—", color="gray"),
+            )
+        ),
+    )
+
+
+def _view_movement_row(row: CatalogMovementRow) -> rx.Component:
+    return rx.table.row(
+        rx.table.row_header_cell(row.id.to_string(), width="1%", white_space="nowrap"),
+        rx.table.cell(rx.badge(row.type_label, variant="soft", color_scheme="blue", size="1")),
+        rx.table.cell(row.date, white_space="nowrap"),
+        rx.table.cell(row.route),
+        rx.table.cell(row.qty_label),
+        rx.table.cell(row.status_label),
+        on_click=rx.redirect(row.url),
+        cursor="pointer",
+        _hover={"background_color": rx.color("accent", 2)},
     )
 
 
 def view_page_content() -> rx.Component:
-    return rx.vstack(
+    stat_strip = catalog_ui.summary_stat_strip(
+        catalog_ui.stat_card("Загальний залишок", ViewProductsState.stat_stock_label, icon_name="boxes"),
+        catalog_ui.stat_card("Фізичних одиниць", ViewProductsState.stat_units_count.to_string(), icon_name="layers"),
+        catalog_ui.stat_card("Місць зберігання", ViewProductsState.stat_storages_count.to_string(), icon_name="warehouse"),
+        catalog_ui.stat_card(
+            "Поза бухобліком",
+            ViewProductsState.stat_excluded_count.to_string(),
+            icon_name="eye-off",
+            color_scheme="amber",
+        ),
+    )
+
+    stocks_tab = rx.cond(
+        ViewProductsState.breakdown_rows.length() > 0,
+        rx.table.root(
+            rx.table.header(
+                rx.table.row(
+                    rx.table.column_header_cell("Об'єкт", align="left", color=rx.color("accent", 2)),
+                    rx.table.column_header_cell("Тип", color=rx.color("accent", 2)),
+                    rx.table.column_header_cell("Власник", color=rx.color("accent", 2)),
+                    rx.table.column_header_cell("Залишок", color=rx.color("accent", 2)),
+                    rx.table.column_header_cell("Одиниць", color=rx.color("accent", 2)),
+                    rx.table.column_header_cell("Бухоблік", color=rx.color("accent", 2)),
+                ),
+                background_color=rx.color("accent", 9),
+            ),
+            rx.table.body(rx.foreach(ViewProductsState.breakdown_rows, _view_breakdown_row)),
+            variant="surface",
+            width="100%",
+        ),
+        catalog_ui.empty_state(
+            "Залишки відсутні",
+            "На складах, площадках і у клієнтів немає активних одиниць цієї позиції.",
+            icon_name="package-open",
+        ),
+    )
+
+    units_tab = rx.vstack(
+        rx.flex(
+            rx.box(
+                controls.search_field(
+                    rx.input.slot(rx.icon("search", size=14)),
+                    value=ViewProductsState.units_search,
+                    on_change=ViewProductsState.set_units_search,
+                    placeholder="Пошук за серійним номером, об'єктом, власником…",
+                    width="100%",
+                ),
+                flex="1",
+                min_width="14rem",
+            ),
+            rx.select.root(
+                rx.select.trigger(placeholder="Усі об'єкти", width="16rem"),
+                rx.select.content(
+                    rx.select.item("Усі об'єкти", value=ALL),
+                    rx.foreach(
+                        ViewProductsState.storage_options,
+                        lambda opt: rx.select.item(opt[0], value=opt[1]),
+                    ),
+                    width="100%",
+                ),
+                value=ViewProductsState.units_storage_id,
+                on_change=ViewProductsState.set_units_storage_id,
+            ),
+            direction=rx.breakpoints(initial="column", sm="row"),
+            spacing="3",
+            width="100%",
+        ),
+        rx.cond(
+            ViewProductsState.unit_rows.length() > 0,
+            rx.vstack(
+                rx.table.root(
+                    rx.table.header(
+                        rx.table.row(
+                            rx.table.column_header_cell("ID", color=rx.color("accent", 2), width="1%"),
+                            rx.table.column_header_cell("Серійний номер", color=rx.color("accent", 2)),
+                            rx.table.column_header_cell("Залишок", color=rx.color("accent", 2)),
+                            rx.table.column_header_cell("Об'єкт", color=rx.color("accent", 2)),
+                            rx.table.column_header_cell("Власник", color=rx.color("accent", 2)),
+                            rx.table.column_header_cell("Облік", color=rx.color("accent", 2)),
+                            rx.table.column_header_cell("", width="1%"),
+                        ),
+                        background_color=rx.color("accent", 9),
+                    ),
+                    rx.table.body(rx.foreach(ViewProductsState.unit_rows, _view_unit_row)),
+                    variant="surface",
+                    width="100%",
+                ),
+                catalog_ui.load_more_button(
+                    ViewProductsState.units_has_more,
+                    ViewProductsState.load_more_units,
+                ),
+                spacing="2",
+                width="100%",
+            ),
+            catalog_ui.empty_state(
+                "Одиниці відсутні",
+                "Не знайдено жодної одиниці за обраними фільтрами.",
+                icon_name="package-open",
+            ),
+        ),
+        spacing="3",
+        width="100%",
+        align="stretch",
+    )
+
+    movements_tab = rx.cond(
+        ViewProductsState.movement_rows.length() > 0,
+        rx.table.root(
+            rx.table.header(
+                rx.table.row(
+                    rx.table.column_header_cell("№", color=rx.color("accent", 2), width="1%"),
+                    rx.table.column_header_cell("Тип", color=rx.color("accent", 2)),
+                    rx.table.column_header_cell("Дата", color=rx.color("accent", 2)),
+                    rx.table.column_header_cell("Маршрут", color=rx.color("accent", 2)),
+                    rx.table.column_header_cell("Позицій", color=rx.color("accent", 2)),
+                    rx.table.column_header_cell("Статус", color=rx.color("accent", 2)),
+                ),
+                background_color=rx.color("accent", 9),
+            ),
+            rx.table.body(rx.foreach(ViewProductsState.movement_rows, _view_movement_row)),
+            variant="surface",
+            width="100%",
+        ),
+        catalog_ui.empty_state(
+            "Рухи відсутні",
+            "За цією позицією ТМЦ ще не зафіксовано жодного руху.",
+            icon_name="arrow-left-right",
+        ),
+    )
+
+    main_tab = rx.grid(
         titled_section(
             "Основна інформація",
-            field_row("Назва", ViewProductsState.title),
-            field_row("Опис", ViewProductsState.description),
-            field_row("Категорія", ViewProductsState.category),
-            field_row("Одиниця виміру", ViewProductsState.unit),
+            rx.data_list.root(
+                catalog_ui.data_row("Назва", ViewProductsState.title),
+                catalog_ui.data_row("Категорія", ViewProductsState.category_breadcrumb_text),
+                catalog_ui.data_row("Одиниця виміру", ViewProductsState.unit),
+                catalog_ui.data_row("Опис", ViewProductsState.description),
+                width="100%",
+            ),
         ),
         titled_section(
             "Параметри обліку",
-            field_row("Кількість", ViewProductsState.count),
-            field_row("Подільний", rx.cond(ViewProductsState.divisible, "Так", "Ні")),
-            rx.cond(
-                ViewProductsState.divisible,
-                field_row("Місткість", rx.cond(ViewProductsState.no_fixed_capacity, "∞", ViewProductsState.capacity)),
+            rx.data_list.root(
+                catalog_ui.data_row(
+                    "Має серійний номер",
+                    rx.cond(
+                        ViewProductsState.uniq,
+                        catalog_ui.status_badge("accent", "hash", "Так"),
+                        catalog_ui.status_badge("neutral", "minus", "Ні"),
+                    ),
+                ),
+                catalog_ui.data_row(
+                    "Подільний",
+                    rx.cond(
+                        ViewProductsState.divisible,
+                        catalog_ui.status_badge("positive", "scissors", "Так"),
+                        catalog_ui.status_badge("neutral", "minus", "Ні"),
+                    ),
+                ),
+                rx.cond(
+                    ViewProductsState.divisible,
+                    catalog_ui.data_row(
+                        "Місткість",
+                        rx.cond(
+                            ViewProductsState.no_fixed_capacity,
+                            "∞",
+                            ViewProductsState.capacity,
+                        ),
+                    ),
+                ),
+                rx.cond(
+                    ViewProductsState.divisible,
+                    catalog_ui.data_row(
+                        "Без фіксованої ємності",
+                        rx.cond(ViewProductsState.no_fixed_capacity, "Так", "Ні"),
+                    ),
+                ),
+                width="100%",
             ),
-            rx.cond(
-                ViewProductsState.divisible,
-                field_row("Без фіксованої ємності", rx.cond(ViewProductsState.no_fixed_capacity, "Так", "Ні")),
-            ),
-            field_row("Має серійний номер", rx.cond(ViewProductsState.uniq, "Так", "Ні")),
         ),
-        history_block(ViewProductsState),
-        spacing="3",
+        columns=rx.breakpoints(initial="1", md="2"),
+        spacing="4",
+        width="100%",
+    )
+
+    return rx.vstack(
+        rx.card(
+            rx.vstack(
+                rx.text(ViewProductsState.category_breadcrumb_text, size="2", color="gray"),
+                rx.heading(ViewProductsState.title, size="6", weight="bold"),
+                spacing="1",
+                align="start",
+                width="100%",
+            ),
+            variant="surface",
+            width="100%",
+        ),
+        stat_strip,
+        rx.tabs.root(
+            rx.tabs.list(
+                rx.tabs.trigger("Залишки", value="stocks"),
+                rx.tabs.trigger("Одиниці та SN", value="units"),
+                rx.tabs.trigger("Рухи", value="movements"),
+                rx.tabs.trigger("Основне", value="main"),
+                rx.cond(
+                    ViewProductsState.get_user_actions.contains(Action.PRODUCTS_HISTORY),
+                    rx.tabs.trigger("Історія змін", value="history"),
+                ),
+                margin_bottom="0.75rem",
+            ),
+            rx.tabs.content(stocks_tab, value="stocks"),
+            rx.tabs.content(units_tab, value="units"),
+            rx.tabs.content(movements_tab, value="movements"),
+            rx.tabs.content(main_tab, value="main"),
+            rx.tabs.content(history_block(ViewProductsState), value="history"),
+            value=ViewProductsState.active_tab,
+            on_change=ViewProductsState.set_active_tab,
+            width="100%",
+        ),
+        catalog_ui.safe_delete_dialog(
+            is_open=ViewProductsState.delete_dialog_open,
+            on_open_change=ViewProductsState.set_delete_dialog_open,
+            title="Видалення позиції каталогу",
+            item_name=ViewProductsState.title,
+            can_delete=ViewProductsState.delete_allowed,
+            blocked_reason=ViewProductsState.delete_blocked_reason,
+            on_confirm=ViewProductsState.on_click_delete,
+        ),
+        spacing="4",
         align="stretch",
         width="100%",
     )
@@ -324,7 +1157,11 @@ def view_page() -> rx.Component:
             "Каталог ТМЦ/Перегляд",
             rx.cond(
                 ViewProductsState.get_user_actions.contains(Action.PRODUCTS_DELETE),
-                controls.delete_with_confirm(on_confirm=ViewProductsState.on_click_delete),
+                controls.button_secondary(
+                    "Видалити",
+                    color_scheme="red",
+                    on_click=ViewProductsState.open_delete_dialog,
+                ),
             ),
             rx.cond(
                 ViewProductsState.get_user_actions.contains(Action.PRODUCTS_EDIT),

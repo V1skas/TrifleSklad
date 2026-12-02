@@ -1,0 +1,645 @@
+"""Комплексні тести міграції розділу «Каталог» на новий UI/сервісний шар."""
+
+import pytest
+
+from TrifleSklad import models
+from TrifleSklad.actions import Action
+from TrifleSklad.declared import MovementsStatus, MovementsType, RequestStatus, StorageType
+from TrifleSklad.services.catalog_hub import CatalogHubService
+from TrifleSklad.services.errors import ServiceError
+from TrifleSklad.services.nds_rate import NdsRateService
+from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.payment_type import PaymentTypeService
+from TrifleSklad.services.product_catalog import ProductCatalogService
+from TrifleSklad.services.product_category import ProductCategoryService
+from TrifleSklad.services.storage import StorageService
+from TrifleSklad.services.supplier import SupplierService
+from tests.conftest import make_movement, make_unit
+
+
+def test_category_tree_counts_breadcrumbs_and_can_delete(session, rx_session):
+    cat_svc = ProductCategoryService()
+    prod_svc = ProductCatalogService()
+
+    root = cat_svc.add_one(models.ProductCategory(title="Мережеве"), "admin")
+    lvl1 = cat_svc.add_one(models.ProductCategory(title="Комутатори", id_parent=root.id), "admin")
+    lvl2 = cat_svc.add_one(models.ProductCategory(title="L3", id_parent=lvl1.id), "admin")
+    empty_cat = cat_svc.add_one(models.ProductCategory(title="Порожня"), "admin")
+
+    prod_svc.add_one(
+        models.ProductCatalog(title="Switch-24", unit="шт", id_category=lvl2.id),
+        "admin",
+    )
+    deleted_prod = prod_svc.add_one(
+        models.ProductCatalog(title="OldSwitch", unit="шт", id_category=lvl1.id),
+        "admin",
+    )
+    prod_svc.delete_one(deleted_prod.id, "admin")
+
+    nodes = {n.id: n for n in cat_svc.get_tree_with_counts()}
+    assert nodes[root.id].depth == 0
+    assert nodes[root.id].has_children is True
+    assert nodes[root.id].direct_products_count == 0
+    assert nodes[root.id].subtree_products_count == 1
+    assert nodes[lvl1.id].direct_products_count == 0
+    assert nodes[lvl1.id].subtree_products_count == 1
+    assert nodes[lvl2.id].direct_products_count == 1
+    assert nodes[lvl2.id].full_path == "Мережеве / Комутатори / L3"
+
+    breadcrumbs = cat_svc.get_breadcrumb_nodes(lvl2.id)
+    assert breadcrumbs == [
+        (str(root.id), "Мережеве"),
+        (str(lvl1.id), "Комутатори"),
+        (str(lvl2.id), "L3"),
+    ]
+
+    ok_root, reason_root = cat_svc.can_delete(root.id)
+    assert ok_root is False
+    assert "підкатегорій" in reason_root
+
+    ok_leaf, reason_leaf = cat_svc.can_delete(lvl2.id)
+    assert ok_leaf is False
+    assert "позицій ТМЦ" in reason_leaf
+
+    ok_empty, _ = cat_svc.can_delete(empty_cat.id)
+    assert ok_empty is True
+    assert cat_svc.delete_one(empty_cat.id, "admin") is True
+
+
+def test_product_catalog_stats_chips_search_and_units_mode(session, rx_session, places):
+    warehouse, warehouse2, _site, owner, _owner2 = places
+    cat_svc = ProductCategoryService()
+    prod_svc = ProductCatalogService()
+
+    root = cat_svc.add_one(models.ProductCategory(title="Кабель"), "admin")
+    sub = cat_svc.add_one(models.ProductCategory(title="Оптичний", id_parent=root.id), "admin")
+    net = cat_svc.add_one(models.ProductCategory(title="Активне"), "admin")
+
+    cable = prod_svc.add_one(
+        models.ProductCatalog(
+            title="ОКП-12",
+            unit="м",
+            id_category=sub.id,
+            divisible=True,
+            capacity=100.0,
+        ),
+        "admin",
+    )
+    bulk = prod_svc.add_one(
+        models.ProductCatalog(
+            title="Гофра",
+            unit="м",
+            id_category=sub.id,
+            divisible=True,
+            no_fixed_capacity=True,
+            capacity=0.0,
+        ),
+        "admin",
+    )
+    router = prod_svc.add_one(
+        models.ProductCatalog(
+            title="ONU-1G",
+            unit="шт",
+            id_category=net.id,
+            uniq=True,
+            capacity=1.0,
+        ),
+        "admin",
+    )
+    zero_item = prod_svc.add_one(
+        models.ProductCatalog(title="Патчкорд", unit="шт", id_category=net.id),
+        "admin",
+    )
+
+    u_cable1 = make_unit(session, cable, warehouse, owner, count=100.0)
+    u_cable2 = make_unit(session, cable, warehouse2, owner, count=50.0)
+    u_cable_del = make_unit(session, cable, warehouse, owner, count=100.0, is_deleted=True)
+    assert u_cable_del.is_deleted is True
+
+    make_unit(session, bulk, warehouse, owner, count=12.5)
+    u_router = make_unit(session, router, warehouse, owner, count=1.0, serial="SN-ONU-777")
+    u_router.excluded_from_accounting = True
+    session.add(u_router)
+    session.commit()
+
+    make_movement(
+        session,
+        MovementsType.MOVEMENT,
+        [u_cable1, u_cable2],
+        incoming_storage=warehouse,
+        incoming_owner=owner,
+        destination_storage=warehouse2,
+        destination_owner=owner,
+    )
+
+    # Пошук за гілкою кореня категорії "Кабель" знаходить обидва підкатегорійні товари
+    total, _pages, rows = prod_svc.get_page_with_stats(
+        page=1, limit=20, category_id=str(root.id)
+    )
+    assert total == 2
+    by_id = {r.id: r for r in rows}
+    assert by_id[cable.id].total_stock == pytest.approx(150.0)
+    assert by_id[cable.id].total_stock_label == "150 м"
+    assert by_id[cable.id].units_count_label == "1.5 (2)"
+    assert by_id[cable.id].storages_count == 2
+    assert by_id[bulk.id].capacity_label == "∞"
+    assert by_id[bulk.id].total_stock_label == "12.5 м"
+
+    # Пошук за серійним номером одиниці і назвою об'єкта
+    _, _, sn_rows = prod_svc.get_page_with_stats(page=1, limit=20, search_str="onu-777")
+    assert [r.id for r in sn_rows] == [router.id]
+    _, _, st_rows = prod_svc.get_page_with_stats(page=1, limit=20, search_str="Склад №2")
+    assert [r.id for r in st_rows] == [cable.id]
+
+    # Фільтр-чіпи
+    _, _, zero_rows = prod_svc.get_page_with_stats(page=1, limit=20, chip_filter="zero")
+    assert [r.id for r in zero_rows] == [zero_item.id]
+    _, _, excl_rows = prod_svc.get_page_with_stats(page=1, limit=20, chip_filter="excluded")
+    assert [r.id for r in excl_rows] == [router.id]
+    _, _, uniq_rows = prod_svc.get_page_with_stats(page=1, limit=20, chip_filter="uniq")
+    assert [r.id for r in uniq_rows] == [router.id]
+
+    # Режим «Одиниці та SN»
+    u_total, _u_pages, u_rows = prod_svc.get_units_page_by_branch(
+        chip_filter="excluded", page=1, limit=20
+    )
+    assert u_total == 1
+    assert u_rows[0].serial_number == "SN-ONU-777"
+    assert u_rows[0].excluded_from_accounting is True
+
+    # Деталізація для Drawer / 360°
+    breakdown = prod_svc.get_storage_breakdown(cable.id)
+    assert len(breakdown) == 2
+
+    units_p1, has_more = prod_svc.get_units_for_catalog(cable.id, limit=1, offset=0)
+    assert len(units_p1) == 1
+    assert has_more is True
+
+    movements = prod_svc.get_recent_movements(cable.id, limit=10)
+    assert len(movements) == 1
+
+
+def test_product_catalog_can_delete_blocks_units_and_open_requests(session, rx_session, places):
+    warehouse, _w2, _site, owner, _o2 = places
+    cat_svc = ProductCategoryService()
+    prod_svc = ProductCatalogService()
+
+    cat = cat_svc.add_one(models.ProductCategory(title="Інструмент"), "admin")
+    prod = prod_svc.add_one(models.ProductCatalog(title="Крімпер", unit="шт", id_category=cat.id), "admin")
+    unit = make_unit(session, prod, warehouse, owner, count=1.0)
+
+    # 1. Блокування через активну одиницю
+    ok1, reason1 = prod_svc.can_delete(prod.id)
+    assert ok1 is False
+    assert "активних одиниць" in reason1
+    with pytest.raises(ServiceError):
+        prod_svc.delete_one(prod.id, "admin")
+
+    # 2. Списуємо одиницю, але створюємо відкриту заявку
+    unit.is_deleted = True
+    session.add(unit)
+    req = models.Request(
+        type=MovementsType.ISSUE,
+        id_author="admin",
+        date="2026-12-01",
+        status=RequestStatus.NEW,
+    )
+    session.add(req)
+    session.flush()
+    session.add(
+        models.RequestProductsCatalog(
+            id_request=req.id,
+            id_product_catalog=prod.id,
+            count=1,
+        )
+    )
+    session.commit()
+
+    ok2, reason2 = prod_svc.can_delete(prod.id)
+    assert ok2 is False
+    assert "відкритих заявок" in reason2
+
+    # 3. Заявка виконана — тепер видалення дозволене
+    req.status = RequestStatus.COMPLETED
+    session.add(req)
+    session.commit()
+
+    ok3, _ = prod_svc.can_delete(prod.id)
+    assert ok3 is True
+    assert prod_svc.delete_one(prod.id, "admin") is True
+
+
+def test_storage_and_client_pages_devices_and_can_delete(session, rx_session, catalog):
+    cable, device = catalog
+    worker = models.Worker(fio="Іваненко Іван")
+    owner = models.Owner(title="ТОВ Трайфл")
+    session.add_all([worker, owner])
+    session.commit()
+
+    st_svc = StorageService()
+    wh = st_svc.add_one(
+        models.Storage(
+            type=StorageType.WAREHOUSE,
+            title="Головний склад",
+            address="вул. Центральна 1",
+            id_responsible=worker.id,
+            is_default=True,
+        ),
+        "admin",
+    )
+    site = st_svc.add_one(
+        models.Storage(
+            type=StorageType.TECHNICAL_SITE,
+            title="Вузол Північ",
+            address="пр. Миру 10",
+            id_responsible=worker.id,
+        ),
+        "admin",
+    )
+    client = st_svc.add_one(
+        models.Storage(
+            type=StorageType.CLIENT,
+            title="ФОП Коваленко",
+            address="вул. Садова 5",
+            id_responsible=worker.id,
+        ),
+        "admin",
+    )
+
+    u_wh = make_unit(session, cable, wh, owner, count=50.0)
+    u_cl = make_unit(session, device, client, owner, count=1.0, serial="SN-CL-10")
+
+    # Дві видачі клієнту: активна і пізніша скасована (має ігноруватись!)
+    m_active = make_movement(
+        session,
+        MovementsType.CLIENT_ISSUE,
+        [u_cl],
+        incoming_storage=wh,
+        incoming_owner=owner,
+        destination_storage=client,
+        destination_owner=owner,
+        date="2026-11-20",
+        status=MovementsStatus.CLOSED,
+    )
+    session.add(
+        models.ClientIssue(
+            id=m_active.id,
+            id_recipient=worker.id,
+            contract_number="ДГ-2026/100",
+            installation_address="офіс 12",
+        )
+    )
+    m_canceled = make_movement(
+        session,
+        MovementsType.CLIENT_ISSUE,
+        [u_cl],
+        incoming_storage=wh,
+        incoming_owner=owner,
+        destination_storage=client,
+        destination_owner=owner,
+        date="2026-11-25",
+        status=MovementsStatus.CANCELED,
+    )
+    session.add(
+        models.ClientIssue(
+            id=m_canceled.id,
+            id_recipient=worker.id,
+            contract_number="ДГ-CANCEL",
+            installation_address="помилковий",
+        )
+    )
+    session.commit()
+
+    # Перевірка сторінки об'єктів
+    tot_st, _, st_rows = st_svc.get_storage_page(
+        type_in=[StorageType.WAREHOUSE, StorageType.TECHNICAL_SITE, StorageType.DEPARTMENT],
+        chip_filter="default",
+    )
+    assert tot_st == 1
+    assert st_rows[0].id == wh.id
+    assert st_rows[0].units_count == 1
+    assert st_rows[0].responsible_fio == "Іваненко Іван"
+
+    # Перевірка сторінки клієнтів і пошуку за номером договору
+    tot_cl, _, cl_rows = st_svc.get_client_page(search_str="2026/100")
+    assert tot_cl == 1
+    assert cl_rows[0].contract_number == "ДГ-2026/100"
+    assert cl_rows[0].units_count == 1
+
+    # Пристрої клієнта з прив'язкою договору
+    devices, has_more = st_svc.get_client_devices(client.id)
+    assert has_more is False
+    assert len(devices) == 1
+    assert devices[0].contract_number == "ДГ-2026/100"
+    assert devices[0].installation_address == "офіс 12"
+
+    # Блокування видалення: за замовчуванням + активна одиниця
+    ok_wh, reason_wh = st_svc.can_delete(wh.id)
+    assert ok_wh is False
+    assert "за замовчуванням" in reason_wh
+    assert "активних одиниць" in reason_wh
+
+    # Порожню техплощадку можна видалити, якщо немає відкритих заявок
+    assert u_wh.id > 0
+    ok_site, _ = st_svc.can_delete(site.id)
+    assert ok_site is True
+    assert st_svc.delete_one(site.id, "admin") is True
+
+
+def test_supplier_owner_and_lookups_stats_and_can_delete(session, rx_session, catalog, places):
+    cable, _device = catalog
+    warehouse, _w2, _site, owner, _o2 = places
+    sup_svc = SupplierService()
+    own_svc = OwnerService()
+    pt_svc = PaymentTypeService()
+    nds_svc = NdsRateService()
+
+    sup = sup_svc.add_one(models.Supplier(title="Альфа-Трейд", edrpou="12345678"), "admin")
+    pt = pt_svc.add_one(models.PaymentType(title="Готівка", is_default=True), "admin")
+    nds = nds_svc.add_one(models.NDSRate(title="ПДВ 20%", rate=20.0, is_default=False), "admin")
+
+    u1 = make_unit(session, cable, warehouse, owner, count=10.0)
+    u1.excluded_from_accounting = True
+    session.add(u1)
+    session.commit()
+
+    # Активне постачання + скасоване постачання
+    m_ok = make_movement(
+        session,
+        MovementsType.ADMISSION,
+        [u1],
+        destination_storage=warehouse,
+        destination_owner=owner,
+        date="2026-11-10",
+        status=MovementsStatus.CLOSED,
+    )
+    m_ok.total_cost = 1500.0
+    session.add(m_ok)
+    session.add(
+        models.Admission(
+            id=m_ok.id,
+            id_payment_type=pt.id,
+            id_supplier=sup.id,
+            id_nds_rate=nds.id,
+            invoice_number="INV-1",
+        )
+    )
+
+    m_cancel = make_movement(
+        session,
+        MovementsType.ADMISSION,
+        [u1],
+        destination_storage=warehouse,
+        destination_owner=owner,
+        date="2026-11-15",
+        status=MovementsStatus.CANCELED,
+    )
+    m_cancel.total_cost = 9999.0
+    session.add(m_cancel)
+    session.add(
+        models.Admission(
+            id=m_cancel.id,
+            id_payment_type=pt.id,
+            id_supplier=sup.id,
+            id_nds_rate=nds.id,
+            invoice_number="INV-CANCELED",
+        )
+    )
+    session.commit()
+
+    # Постачальник: сума та кількість лише по нескасованим
+    tot_sup, _, sup_rows = sup_svc.get_page_with_stats(search_str="12345678")
+    assert tot_sup == 1
+    assert sup_rows[0].admissions_count == 1
+    assert sup_rows[0].total_sum == pytest.approx(1500.0)
+
+    adms = sup_svc.get_supplier_admissions(sup.id)
+    assert len(adms) == 2
+
+    # Блокування видалення постачальника, типу оплати (default + admission), ставки ПДВ (admission), власника (unit)
+    assert sup_svc.can_delete(sup.id)[0] is False
+    assert pt_svc.can_delete(pt.id)[0] is False
+    assert nds_svc.can_delete(nds.id)[0] is False
+    assert own_svc.can_delete(owner.id)[0] is False
+
+    # Статистика власника і справочників
+    _, _, own_rows = own_svc.get_page_with_stats(chip_filter="excluded")
+    assert len(own_rows) == 1
+    assert own_rows[0].excluded_count == 1
+
+    pt_rows = {r.id: r for r in pt_svc.get_list_with_stats()}
+    assert pt_rows[pt.id].admissions_count == 1
+    nds_rows = {r.id: r for r in nds_svc.get_list_with_stats()}
+    assert nds_rows[nds.id].admissions_count == 1
+
+    # Після скасування активного постачання постачальник і ставка ПДВ розблоковуються
+    m_ok.status = MovementsStatus.CANCELED
+    session.add(m_ok)
+    session.commit()
+
+    assert sup_svc.can_delete(sup.id)[0] is True
+    assert nds_svc.can_delete(nds.id)[0] is True
+    assert nds_svc.delete_one(nds.id, "admin") is True
+    # А тип оплати із is_default=True все одно захищений
+    assert pt_svc.can_delete(pt.id)[0] is False
+
+
+def test_catalog_hub_rbac_filtering_and_attention(session, rx_session, places):
+    warehouse, _w2, _site, owner, _o2 = places
+    cat = ProductCategoryService().add_one(models.ProductCategory(title="Різне"), "admin")
+    p_zero = ProductCatalogService().add_one(
+        models.ProductCatalog(title="Нульова позиція", unit="шт", id_category=cat.id),
+        "admin",
+    )
+    p_live = ProductCatalogService().add_one(
+        models.ProductCatalog(title="Активна позиція", unit="шт", id_category=cat.id),
+        "admin",
+    )
+    u = make_unit(session, p_live, warehouse, owner, count=1.0, serial="SN-HUB-01")
+    u.excluded_from_accounting = True
+    session.add(u)
+    SupplierService().add_one(models.Supplier(title="Постачальник Хаб", edrpou="88887777"), "admin")
+    session.commit()
+
+    hub = CatalogHubService()
+
+    # Урізані права: лише перегляд постачальників
+    limited = {str(Action.SUPPLIERS_LIST)}
+    counts_limited = hub.get_overview_counts(limited)
+    assert set(counts_limited.keys()) == {"suppliers"}
+    zero_lim, zero_tot_lim, excl_lim = hub.get_attention_summary(limited)
+    assert zero_lim == [] and zero_tot_lim == 0 and excl_lim == 0
+    hits_lim = hub.global_search("SN-HUB-01", limited)
+    assert hits_lim == []
+
+    # Повні права
+    full = {
+        str(Action.PRODUCTS_LIST),
+        str(Action.CATEGORIES_LIST),
+        str(Action.SUPPLIERS_LIST),
+        str(Action.STORAGE_LIST),
+        str(Action.REPORTS_UNITS),
+    }
+    zero_full, zero_tot_full, excl_full = hub.get_attention_summary(full)
+    assert zero_tot_full == 1
+    assert zero_full[0].id == p_zero.id
+    assert excl_full == 1
+
+    hits_sn = hub.global_search("SN-HUB-01", full)
+    assert len(hits_sn) == 1
+    assert hits_sn[0].key == "products"
+    assert any("Одиниця" == h.badge for h in hits_sn[0].hits)
+
+
+def test_sidebar_tree_collapse_filtering():
+    import reflex as rx
+
+    from TrifleSklad.services.catalog_dto import CategoryTreeNode
+    from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+    root = rx.State(_reflex_internal_init=True)
+    state = root.get_substate(CatalogSidebarState.get_full_name().split("."))
+    state.category_nodes = [
+        CategoryTreeNode(id=1, id_str="1", title="Мережеве", depth=0, has_children=True),
+        CategoryTreeNode(id=2, id_str="2", id_parent=1, title="Комутатори", depth=1, has_children=True),
+        CategoryTreeNode(id=3, id_str="3", id_parent=2, title="L3", depth=2, has_children=False),
+        CategoryTreeNode(id=4, id_str="4", title="Сервери", depth=0, has_children=False),
+    ]
+
+    assert [n.id for n in state.visible_category_nodes] == [1, 2, 3, 4]
+
+    state.toggle_category_collapse(1)
+    assert [n.id for n in state.visible_category_nodes] == [1, 4]
+
+    # Повторний клік розгортає гілку назад разом із вкладеним піддеревом
+    state.toggle_category_collapse(1)
+    assert [n.id for n in state.visible_category_nodes] == [1, 2, 3, 4]
+
+    # Згортання лише середнього рівня ховає лише L3
+    state.toggle_category_collapse(2)
+    assert [n.id for n in state.visible_category_nodes] == [1, 2, 4]
+
+
+def test_inspector_return_flag_and_sort_toggling(monkeypatch):
+    import reflex as rx
+
+    from TrifleSklad.states.owner import ListOwnerState
+
+    root = rx.State(_reflex_internal_init=True)
+    state = root.get_substate(ListOwnerState.get_full_name().split("."))
+    state._keep_drawer_on_return = True
+
+    assert state._consume_return_flag() is True
+    assert state._keep_drawer_on_return is False
+    # Повторний виклик у межах 0.8 с (on_load + on_mount у Reflex) також зберігає контекст
+    assert state._consume_return_flag() is True
+
+    # Після завершення 0.8-секундного вікна прапор більше не спрацьовує
+    state._return_restored_at = state._return_restored_at - 1.5
+    assert state._consume_return_flag() is False
+
+    # Серверне перемикання мульти-сортування без звернення до БД (перехоплюємо метод класу)
+    monkeypatch.setattr(ListOwnerState, "_reload_list", lambda self: None)
+    state.toggle_sort("title")
+    assert list(state.sort_specs) == [("title", "desc")]
+    state.toggle_sort("units_count")
+    assert list(state.sort_specs) == [("title", "desc"), ("units_count", "asc")]
+
+
+def test_inspector_sanitize_history_detail_rbac():
+    import reflex as rx
+
+    from TrifleSklad.states.app import AppState
+    from TrifleSklad.states.owner import ListOwnerState
+
+    root = rx.State(_reflex_internal_init=True)
+    app = root.get_substate(AppState.get_full_name().split("."))
+    app.auth_token = models.AuthToken(token="tok-rbac", id_user="tester")
+    state = root.get_substate(ListOwnerState.get_full_name().split("."))
+    sample_entries = [
+        (10, "2026-12-01 12:00", "admin", "update", "Назва", [("title", "A", "B")], "корекція"),
+    ]
+
+    # Є право перегляду історії, але без DETAIL — список змінених полів порожній
+    app.user_actions = [str(Action.OWNERS_HISTORY)]
+    sanitized = state._sanitize_history_entries(sample_entries)
+    assert len(sanitized) == 1
+    assert sanitized[0][4] == "Назва"
+    assert sanitized[0][5] == []
+    assert sanitized[0][6] == "корекція"
+
+    # З правом OWNERS_HISTORY_DETAIL деталі полів зберігаються
+    app.user_actions = [str(Action.OWNERS_HISTORY), str(Action.OWNERS_HISTORY_DETAIL)]
+    full_entries = state._sanitize_history_entries(sample_entries)
+    assert full_entries[0][5] == [("title", "A", "B")]
+
+
+@pytest.mark.anyio
+async def test_category_and_lookup_redirect_targets():
+    import reflex as rx
+
+    from TrifleSklad import routes
+    from TrifleSklad.states.app import AppState
+    from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+    from TrifleSklad.states.category import (
+        EditCategoriesState,
+        ListCategoriesState,
+        ViewCategoriesState,
+    )
+    from TrifleSklad.states.nds_rate import AddNdsRateState, EditNdsRateState, ViewNdsRateState
+    from TrifleSklad.states.payment_type import (
+        AddPaymentTypeState,
+        EditPaymentTypeState,
+        ViewPaymentTypeState,
+    )
+
+    root = rx.State(_reflex_internal_init=True)
+    app = root.get_substate(AppState.get_full_name().split("."))
+    app.auth_token = models.AuthToken(token="tok-redir", id_user="tester")
+    app.user = models.User(login="tester", id_worker=1, salt="s", password_hash="h")
+    sidebar = root.get_substate(CatalogSidebarState.get_full_name().split("."))
+
+    def _redirect_path(event_spec) -> str:
+        ev = event_spec[0] if isinstance(event_spec, list) else event_spec
+        for k, v in ev.args:
+            if getattr(k, "_js_expr", str(k)) == "path":
+                return str(getattr(v, "_var_value", getattr(v, "_js_expr", ""))).strip('"')
+        return ""
+
+    app.user_actions = [str(Action.CATEGORIES_LIST)]
+    cat_list = root.get_substate(ListCategoriesState.get_full_name().split("."))
+    ev_cat_list = await cat_list.on_load()
+    assert _redirect_path(ev_cat_list) == routes.CATALOG_PRODUCTS
+    assert sidebar.active_category_id == "all"
+
+    app.user_actions = [str(Action.CATEGORIES_EDIT)]
+    cat_edit = root.get_substate(EditCategoriesState.get_full_name().split("."))
+    ev_cat_edit = await cat_edit.on_load("17")
+    assert _redirect_path(ev_cat_edit) == f"{routes.CATALOG_PRODUCTS}?cat=17"
+    assert sidebar.active_category_id == "17"
+
+    app.user_actions = [str(Action.CATEGORIES_VIEW)]
+    cat_view = root.get_substate(ViewCategoriesState.get_full_name().split("."))
+    ev_cat_view = await cat_view.on_load("42")
+    assert _redirect_path(ev_cat_view) == f"{routes.CATALOG_PRODUCTS}?cat=42"
+
+    for cls, perm in (
+        (AddPaymentTypeState, Action.PAYMENT_TYPE_CREATE),
+        (EditPaymentTypeState, Action.PAYMENT_TYPE_EDIT),
+        (ViewPaymentTypeState, Action.PAYMENT_TYPE_VIEW),
+    ):
+        app.user_actions = [str(perm)]
+        st = root.get_substate(cls.get_full_name().split("."))
+        ev = st.on_load() if cls is AddPaymentTypeState else st.on_load("5")
+        assert _redirect_path(ev) == routes.CATALOG_PAYMENT_TYPES
+
+    for cls, perm in (
+        (AddNdsRateState, Action.NDS_RATES_CREATE),
+        (EditNdsRateState, Action.NDS_RATES_EDIT),
+        (ViewNdsRateState, Action.NDS_RATES_VIEW),
+    ):
+        app.user_actions = [str(perm)]
+        st = root.get_substate(cls.get_full_name().split("."))
+        ev = st.on_load() if cls is AddNdsRateState else st.on_load("5")
+        assert _redirect_path(ev) == routes.CATALOG_NDS_RATES
+

@@ -1,8 +1,7 @@
 import reflex as rx
 
-from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.models import NDSRate
+from TrifleSklad.services.catalog_dto import NdsRateRow
 from TrifleSklad.states.nds_rate import (
     AddNdsRateState,
     EditNdsRateState,
@@ -10,17 +9,88 @@ from TrifleSklad.states.nds_rate import (
     ViewNdsRateState,
 )
 from TrifleSklad.views.auth import require_login
-from TrifleSklad.views.templates import controls
+from TrifleSklad.views.templates import catalog_ui, controls
 from TrifleSklad.views.templates.history import history_block
-from TrifleSklad.views.templates.layouts import field_row, header_subpage, page_wrapper, titled_section
+from TrifleSklad.views.templates.layouts import header_subpage, page_wrapper
 
 
-def _table_row(item: NDSRate) -> rx.Component:
+def _table_row(item: NdsRateRow) -> rx.Component:
     return rx.table.row(
-        rx.table.row_header_cell(item.title, align="left"),
-        on_click=rx.redirect(routes.CATALOG_NDS_RATES_VIEW_ID + item.id.to_string()),
-        cursor="pointer",
-        _hover={"background_color": rx.color("accent", 3)},
+        rx.table.row_header_cell(
+            rx.hstack(
+                rx.text(item.title, weight="medium", size="2"),
+                rx.cond(
+                    item.is_default,
+                    catalog_ui.status_badge("accent", "star", "За замовчуванням"),
+                ),
+                spacing="2",
+                align="center",
+            ),
+            align="left",
+        ),
+        rx.table.cell(
+            rx.badge(f"{item.rate_label}%", variant="soft", color_scheme="blue", size="1")
+        ),
+        rx.table.cell(
+            rx.text(
+                rx.cond(item.description != "", item.description, "—"),
+                size="2",
+                color=rx.cond(item.description != "", rx.color("gray", 12), rx.color("gray", 9)),
+            )
+        ),
+        rx.table.cell(
+            rx.badge(item.admissions_count.to_string(), variant="soft", color_scheme="blue", size="1")
+        ),
+        rx.table.cell(
+            rx.hstack(
+                rx.cond(
+                    ListNdsRateState.get_user_actions.contains(Action.NDS_RATES_HISTORY),
+                    rx.tooltip(
+                        rx.icon_button(
+                            rx.icon("history", size=14),
+                            variant="ghost",
+                            color_scheme="gray",
+                            size="1",
+                            type="button",
+                            on_click=ListNdsRateState.open_history_modal(item.id, item.title),
+                        ),
+                        content="Історія змін",
+                    ),
+                ),
+                rx.cond(
+                    ListNdsRateState.get_user_actions.contains(Action.NDS_RATES_EDIT),
+                    rx.tooltip(
+                        rx.icon_button(
+                            rx.icon("pencil", size=14),
+                            variant="ghost",
+                            size="1",
+                            type="button",
+                            on_click=ListNdsRateState.open_edit_modal(item.id),
+                        ),
+                        content="Редагувати",
+                    ),
+                ),
+                rx.cond(
+                    ListNdsRateState.get_user_actions.contains(Action.NDS_RATES_DELETE),
+                    rx.tooltip(
+                        rx.icon_button(
+                            rx.icon("trash-2", size=14),
+                            variant="ghost",
+                            color_scheme="red",
+                            size="1",
+                            type="button",
+                            on_click=ListNdsRateState.open_delete_modal(item.id, item.title),
+                        ),
+                        content="Видалити",
+                    ),
+                ),
+                spacing="1",
+                justify="end",
+            ),
+            width="1%",
+            white_space="nowrap",
+        ),
+        _hover={"background_color": rx.color("accent", 2)},
     )
 
 
@@ -28,23 +98,138 @@ def _table() -> rx.Component:
     return rx.table.root(
         rx.table.header(
             rx.table.row(
-                rx.table.column_header_cell("Назва", color=rx.color("accent", 2)),
+                rx.table.column_header_cell("Назва", align="left", color=rx.color("accent", 2)),
+                rx.table.column_header_cell("Ставка", color=rx.color("accent", 2)),
+                rx.table.column_header_cell("Опис", color=rx.color("accent", 2)),
+                rx.table.column_header_cell("Постачань", color=rx.color("accent", 2)),
+                rx.table.column_header_cell("Дії", align="right", color=rx.color("accent", 2), width="1%"),
             ),
             background_color=rx.color("accent", 9),
         ),
-        rx.table.body(
-            rx.foreach(ListNdsRateState.items, _table_row),
-        ),
+        rx.table.body(rx.foreach(ListNdsRateState.items, _table_row)),
         variant="surface",
         width="100%",
     )
 
 
+def _form_dialog() -> rx.Component:
+    return rx.dialog.root(
+        rx.dialog.content(
+            controls.dialog_heading(
+                rx.cond(
+                    ListNdsRateState.form_mode == "add",
+                    "Додавання ставки ПДВ",
+                    "Редагування ставки ПДВ",
+                )
+            ),
+            rx.vstack(
+                rx.text("*Назва", size="2", weight="medium"),
+                controls.input_field(
+                    value=ListNdsRateState.form_title,
+                    on_change=ListNdsRateState.set_form_title,
+                    placeholder="Назва",
+                    width="100%",
+                ),
+                rx.text("Ставка, %", size="2", weight="medium"),
+                controls.input_field(
+                    type="number",
+                    min="0",
+                    step="any",
+                    value=ListNdsRateState.form_rate_input,
+                    on_change=ListNdsRateState.set_form_rate_input,
+                    placeholder="0",
+                    width="100%",
+                ),
+                rx.text("Опис", size="2", weight="medium"),
+                controls.text_area_field(
+                    value=ListNdsRateState.form_description,
+                    on_change=ListNdsRateState.set_form_description,
+                    placeholder="Опис",
+                    width="100%",
+                ),
+                rx.hstack(
+                    rx.switch(
+                        checked=ListNdsRateState.form_is_default,
+                        on_change=ListNdsRateState.set_form_is_default,
+                    ),
+                    rx.text("За замовчуванням для рухів", size="2"),
+                    align="center",
+                    spacing="2",
+                    padding_top="0.25rem",
+                ),
+                controls.dialog_footer(
+                    controls.dialog_cancel_button(
+                        "Скасувати",
+                        on_click=ListNdsRateState.set_form_open(False),
+                    ),
+                    controls.dialog_confirm_button(
+                        "Зберегти",
+                        on_click=ListNdsRateState.save_modal,
+                    ),
+                ),
+                spacing="2",
+                width="100%",
+            ),
+            width="28em",
+            max_width="95vw",
+        ),
+        open=ListNdsRateState.form_open,
+        on_open_change=ListNdsRateState.set_form_open,
+    )
+
+
+def _history_dialog() -> rx.Component:
+    return rx.dialog.root(
+        rx.dialog.content(
+            controls.dialog_heading(f"Історія: {ListNdsRateState.history_title}"),
+            rx.vstack(
+                rx.scroll_area(
+                    history_block(ListNdsRateState),
+                    scrollbars="vertical",
+                    max_height="24rem",
+                    width="100%",
+                ),
+                controls.dialog_footer(
+                    controls.dialog_cancel_button(
+                        "Закрити",
+                        on_click=ListNdsRateState.set_history_open(False),
+                    ),
+                ),
+                spacing="2",
+                width="100%",
+            ),
+            width="36em",
+            max_width="95vw",
+        ),
+        open=ListNdsRateState.history_open,
+        on_open_change=ListNdsRateState.set_history_open,
+    )
+
+
 def list_page_content() -> rx.Component:
-    return rx.cond(
-        ListNdsRateState.has_items,
-        _table(),
-        controls.empty_placeholder(),
+    return rx.vstack(
+        rx.cond(
+            ListNdsRateState.has_items,
+            _table(),
+            catalog_ui.empty_state(
+                "Ставки ПДВ відсутні",
+                "Додайте першу ставку ПДВ для оформлення постачань.",
+                icon_name="percent",
+            ),
+        ),
+        _form_dialog(),
+        _history_dialog(),
+        catalog_ui.safe_delete_dialog(
+            is_open=ListNdsRateState.delete_open,
+            on_open_change=ListNdsRateState.set_delete_open,
+            title="Видалення ставки ПДВ",
+            item_name=ListNdsRateState.delete_title,
+            can_delete=ListNdsRateState.delete_allowed,
+            blocked_reason=ListNdsRateState.delete_reason,
+            on_confirm=ListNdsRateState.confirm_delete,
+        ),
+        spacing="3",
+        width="100%",
     )
 
 
@@ -55,7 +240,7 @@ def list_page() -> rx.Component:
             "Ставки ПДВ",
             rx.cond(
                 ListNdsRateState.get_user_actions.contains(Action.NDS_RATES_CREATE),
-                controls.button_primary("Створити", on_click=ListNdsRateState.on_click_add),
+                controls.button_primary("Створити", on_click=ListNdsRateState.open_add_modal),
             ),
             width="100%",
         ),
@@ -64,110 +249,24 @@ def list_page() -> rx.Component:
     )
 
 
-def _form_fields(
-    title, rate, description, is_default, set_title, set_rate, set_description, set_is_default
-) -> rx.Component:
-    return titled_section(
-        "Інформація",
-        rx.text("*Назва", weight="medium"),
-        controls.input_field(value=title, on_change=set_title, placeholder="Назва", width="100%"),
-        rx.text("Ставка, %", weight="medium"),
-        controls.input_field(value=rate, on_change=set_rate, placeholder="0", width="100%"),
-        rx.text("Опис", weight="medium"),
-        controls.text_area_field(value=description, on_change=set_description, placeholder="Опис", width="100%"),
-        rx.hstack(
-            rx.switch(checked=is_default, on_change=set_is_default),
-            rx.text("За замовчуванням для рухів"),
-            align="center",
-            spacing="2",
-        ),
-    )
-
-
-def add_page_content() -> rx.Component:
-    return _form_fields(
-        AddNdsRateState.title,
-        AddNdsRateState.rate,
-        AddNdsRateState.description,
-        AddNdsRateState.is_default,
-        AddNdsRateState.set_title,
-        AddNdsRateState.set_rate,
-        AddNdsRateState.set_description,
-        AddNdsRateState.set_is_default,
-    )
-
-
-@require_login
-def add_page() -> rx.Component:
-    return page_wrapper(
-        header_subpage(
-            "Ставки ПДВ/Додавання",
-            controls.button_primary("Зберегти", on_click=AddNdsRateState.on_save),
-            left=controls.button_back(routes.CATALOG_NDS_RATES, label="Скасувати"),
-            width="100%",
-        ),
-        add_page_content(),
-        on_mount=AddNdsRateState.on_load,
-    )
-
-
-def edit_page_content() -> rx.Component:
-    return _form_fields(
-        EditNdsRateState.title,
-        EditNdsRateState.rate,
-        EditNdsRateState.description,
-        EditNdsRateState.is_default,
-        EditNdsRateState.set_title,
-        EditNdsRateState.set_rate,
-        EditNdsRateState.set_description,
-        EditNdsRateState.set_is_default,
-    )
-
-
-@require_login
-def edit_page() -> rx.Component:
-    return page_wrapper(
-        header_subpage(
-            "Ставки ПДВ/Редагування",
-            controls.button_primary("Зберегти", on_click=EditNdsRateState.on_save),
-            left=controls.button_back(routes.CATALOG_NDS_RATES, label="Скасувати"),
-            width="100%",
-        ),
-        rx.skeleton(edit_page_content(), loading=EditNdsRateState.in_process, height="100%"),
-    )
-
-
-def view_page_content() -> rx.Component:
-    return rx.vstack(
-        titled_section(
-            "Інформація",
-            field_row("Назва", ViewNdsRateState.title),
-            field_row("Ставка", f"{ViewNdsRateState.rate}%"),
-            field_row("Опис", ViewNdsRateState.description),
-            field_row("За замовчуванням для рухів", rx.cond(ViewNdsRateState.is_default, "Так", "Ні")),
-        ),
-        history_block(ViewNdsRateState),
-        spacing="3",
-        align="stretch",
+def _redirect_skeleton(on_mount) -> rx.Component:
+    return rx.box(
+        rx.center(rx.spinner(size="3"), width="100%", min_height="40vh"),
+        on_mount=on_mount,
         width="100%",
     )
 
 
 @require_login
+def add_page() -> rx.Component:
+    return _redirect_skeleton(AddNdsRateState.on_load)
+
+
+@require_login
+def edit_page() -> rx.Component:
+    return _redirect_skeleton(EditNdsRateState.on_load)
+
+
+@require_login
 def view_page() -> rx.Component:
-    return page_wrapper(
-        header_subpage(
-            "Ставки ПДВ/Перегляд",
-            rx.cond(
-                ViewNdsRateState.get_user_actions.contains(Action.NDS_RATES_DELETE),
-                controls.delete_with_confirm(on_confirm=ViewNdsRateState.on_click_delete),
-            ),
-            rx.cond(
-                ViewNdsRateState.get_user_actions.contains(Action.NDS_RATES_EDIT),
-                controls.button_primary("Редагувати", on_click=ViewNdsRateState.on_click_edit),
-            ),
-            left=controls.button_back(routes.CATALOG_NDS_RATES, label="Повернутись"),
-            width="100%",
-        ),
-        rx.skeleton(view_page_content(), loading=ViewNdsRateState.in_process, height="100%"),
-    )
+    return _redirect_skeleton(ViewNdsRateState.on_load)
