@@ -1,8 +1,12 @@
-from typing import Optional, Sequence
+import math
+from typing import Dict, List, Optional, Sequence, Tuple
 
-from sqlmodel import Session, select, update
+from sqlalchemy import case, exists, or_
+from sqlalchemy.orm import joinedload
+from sqlmodel import Session, func, select, update
 
-from TrifleSklad.models import Owner
+from TrifleSklad.models import Owner, Product, ProductCatalog, Storage
+from TrifleSklad.services._catalog_helpers import apply_sort_specs, like_ci, normalize_search
 
 
 class OwnerDao:
@@ -42,6 +46,174 @@ class OwnerDao:
         if exclude_id is not None:
             statement = statement.where(Owner.id != exclude_id)
         session.exec(statement.values(is_default=False))
+
+    @staticmethod
+    def _build_filters(
+        search_str: Optional[str] = None,
+        chip_filter: str = "all",
+    ) -> List:
+        clauses: List = [Owner.is_deleted == False]
+        term = normalize_search(search_str)
+        if term:
+            clauses.append(
+                or_(
+                    like_ci(Owner.title, term),
+                    like_ci(Owner.description, term),
+                )
+            )
+        if chip_filter == "default":
+            clauses.append(Owner.is_default == True)
+        elif chip_filter == "with_stock":
+            clauses.append(
+                exists(
+                    select(Product.id)
+                    .where(Product.id_owner == Owner.id)
+                    .where(Product.is_deleted == False)
+                )
+            )
+        elif chip_filter == "excluded":
+            clauses.append(
+                exists(
+                    select(Product.id)
+                    .where(Product.id_owner == Owner.id)
+                    .where(Product.is_deleted == False)
+                    .where(Product.excluded_from_accounting == True)
+                )
+            )
+        return clauses
+
+    @staticmethod
+    def get_page(
+        session: Session,
+        *,
+        search_str: Optional[str] = None,
+        chip_filter: str = "all",
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
+        page: int = 1,
+        limit: int = 20,
+    ) -> Tuple[int, int, Sequence[Owner]]:
+        clauses = OwnerDao._build_filters(search_str=search_str, chip_filter=chip_filter)
+        total_count = int(
+            session.exec(select(func.count(Owner.id)).where(*clauses)).one() or 0
+        )
+        total_pages = max(math.ceil(total_count / limit), 1)
+        safe_page = min(max(page, 1), total_pages)
+        skip = (safe_page - 1) * limit
+
+        statement = select(Owner).where(*clauses)
+        col_map = {
+            "id": Owner.id,
+            "title": func.lower(Owner.title),
+        }
+        requested_cols = {c for c, _ in (sort_specs or [])}
+        if "units_count" in requested_cols:
+            col_map["units_count"] = (
+                select(func.count(Product.id))
+                .where(Product.id_owner == Owner.id)
+                .where(Product.is_deleted == False)
+                .scalar_subquery()
+            )
+        statement = apply_sort_specs(
+            statement,
+            sort_specs,
+            col_map,
+            (Owner.is_default.desc(), func.lower(Owner.title).asc(), Owner.id.asc()),
+        )
+        items = session.exec(statement.offset(skip).limit(limit)).all()
+        return total_count, total_pages, items
+
+    @staticmethod
+    def get_stats_for_owner_ids(
+        session: Session, owner_ids: Sequence[int]
+    ) -> Dict[int, Tuple[int, int, int, int]]:
+        """owner_id -> (catalog_positions_count, units_count, storages_count, excluded_count)."""
+        if not owner_ids:
+            return {}
+        rows = session.exec(
+            select(
+                Product.id_owner,
+                func.count(func.distinct(Product.id_product_catalog)),
+                func.count(Product.id),
+                func.count(func.distinct(Product.id_storage)),
+                func.sum(case((Product.excluded_from_accounting == True, 1), else_=0)),
+            )
+            .where(Product.id_owner.in_(list(owner_ids)))
+            .where(Product.is_deleted == False)
+            .group_by(Product.id_owner)
+        ).all()
+        return {
+            int(oid): (
+                int(pos_cnt or 0),
+                int(u_cnt or 0),
+                int(st_cnt or 0),
+                int(excl_cnt or 0),
+            )
+            for oid, pos_cnt, u_cnt, st_cnt, excl_cnt in rows
+        }
+
+    @staticmethod
+    def get_owner_storage_breakdown(session: Session, owner_id: int) -> List[Tuple]:
+        return list(
+            session.exec(
+                select(
+                    Storage.id,
+                    Storage.title,
+                    Storage.type,
+                    func.count(Product.id),
+                    func.sum(case((Product.excluded_from_accounting == True, 1), else_=0)),
+                )
+                .join(Storage, Storage.id == Product.id_storage)
+                .where(Product.id_owner == owner_id)
+                .where(Product.is_deleted == False)
+                .group_by(Storage.id, Storage.title, Storage.type)
+                .order_by(func.lower(Storage.title).asc())
+            ).all()
+        )
+
+    @staticmethod
+    def get_owner_units(
+        session: Session,
+        owner_id: int,
+        search: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Tuple[List[Product], bool]:
+        statement = (
+            select(Product)
+            .join(ProductCatalog, ProductCatalog.id == Product.id_product_catalog)
+            .join(Storage, Storage.id == Product.id_storage)
+            .options(
+                joinedload(Product.product_catalog),
+                joinedload(Product.storage),
+                joinedload(Product.owner),
+            )
+            .where(Product.id_owner == owner_id)
+            .where(Product.is_deleted == False)
+        )
+        term = normalize_search(search)
+        if term:
+            statement = statement.where(
+                or_(
+                    like_ci(ProductCatalog.title, term),
+                    like_ci(Product.serial_number, term),
+                    like_ci(Storage.title, term),
+                )
+            )
+        statement = statement.order_by(func.lower(ProductCatalog.title).asc(), Product.id.desc())
+        rows = list(session.exec(statement.offset(offset).limit(limit + 1)).unique().all())
+        has_more = len(rows) > limit
+        return rows[:limit], has_more
+
+    @staticmethod
+    def count_active_units(session: Session, owner_id: int) -> int:
+        return int(
+            session.exec(
+                select(func.count(Product.id))
+                .where(Product.id_owner == owner_id)
+                .where(Product.is_deleted == False)
+            ).one()
+            or 0
+        )
 
     @staticmethod
     def add_one(item: Owner, session: Session) -> Owner:

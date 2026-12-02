@@ -1,8 +1,9 @@
-from typing import Optional, Sequence
+from typing import Dict, Optional, Sequence
 
-from sqlmodel import Session, select, update
+from sqlmodel import Session, func, select, update
 
-from TrifleSklad.models import NDSRate
+from TrifleSklad.declared import MovementsStatus
+from TrifleSklad.models import Admission, Movement, NDSRate
 
 
 class NdsRateDao:
@@ -11,6 +12,7 @@ class NdsRateDao:
         statement = select(NDSRate)
         if not with_del:
             statement = statement.where(NDSRate.is_deleted == False)
+        statement = statement.order_by(NDSRate.is_default.desc(), func.lower(NDSRate.title).asc())
         return session.exec(statement).all()
 
     @staticmethod
@@ -46,6 +48,29 @@ class NdsRateDao:
         if exclude_id is not None:
             statement = statement.where(NDSRate.id != exclude_id)
         session.exec(statement.values(is_default=False))
+
+    @staticmethod
+    def get_admissions_counts(session: Session) -> Dict[int, int]:
+        rows = session.exec(
+            select(Admission.id_nds_rate, func.count(Admission.id))
+            .join(Movement, Movement.id == Admission.id)
+            .where(Admission.id_nds_rate.is_not(None))
+            .where(Movement.status != MovementsStatus.CANCELED)
+            .group_by(Admission.id_nds_rate)
+        ).all()
+        return {int(nds_id): int(cnt or 0) for nds_id, cnt in rows if nds_id is not None}
+
+    @staticmethod
+    def count_active_admissions(session: Session, nds_rate_id: int) -> int:
+        return int(
+            session.exec(
+                select(func.count(Admission.id))
+                .join(Movement, Movement.id == Admission.id)
+                .where(Admission.id_nds_rate == nds_rate_id)
+                .where(Movement.status != MovementsStatus.CANCELED)
+            ).one()
+            or 0
+        )
 
     @staticmethod
     def add_one(item: NDSRate, session: Session) -> NDSRate:
