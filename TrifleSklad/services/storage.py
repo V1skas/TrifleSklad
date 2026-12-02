@@ -11,10 +11,12 @@ from TrifleSklad.models import Storage
 from TrifleSklad.services._catalog_helpers import (
     build_movement_row,
     format_reasons_message,
+    query_balance_positions,
     short_date,
     unit_remain_text,
 )
 from TrifleSklad.services.catalog_dto import (
+    BalancePositionRow,
     CatalogMovementRow,
     ClientDeviceRow,
     ClientRow,
@@ -234,6 +236,26 @@ class StorageService:
                 return rows, has_more
         except Exception as e:
             print(f"[StorageService][get_client_devices][ERROR] {e}")
+            raise
+
+    def get_storage_positions(
+        self,
+        storage_id: int,
+        search: str = "",
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Tuple[List[BalancePositionRow], bool]:
+        try:
+            with rx.session() as session:
+                return query_balance_positions(
+                    session,
+                    storage_id=storage_id,
+                    search=search,
+                    limit=limit,
+                    offset=offset,
+                )
+        except Exception as e:
+            print(f"[StorageService][get_storage_positions][ERROR] {e}")
             raise
 
     def get_storage_movements(

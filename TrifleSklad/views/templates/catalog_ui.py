@@ -13,6 +13,85 @@ _STATUS_SCHEMES = {
     "neutral": "gray",
 }
 
+ROW_HOVER_STYLE = {"background_color": rx.color("accent", 3)}
+SELECTED_ROW_BG = rx.color("accent", 4)
+LIST_ROW_HEIGHT = "44px"
+
+
+def truncated_text(
+    value,
+    *,
+    max_width: str = "20rem",
+    weight: Any = "regular",
+    size: Any = "2",
+    color: Any = None,
+    tooltip_text: Any = None,
+) -> rx.Component:
+    """Однорядковий текст з обрізанням у таблицях і опційним тултипом."""
+    props: dict[str, Any] = {
+        "size": size,
+        "weight": weight,
+        "overflow": "hidden",
+        "text_overflow": "ellipsis",
+        "white_space": "nowrap",
+        "max_width": max_width,
+        "display": "block",
+    }
+    if color is not None:
+        props["color"] = color
+    text_cmp = rx.text(value, **props)
+    if tooltip_text is None:
+        return text_cmp
+    return rx.cond(
+        tooltip_text != "",
+        rx.tooltip(text_cmp, content=tooltip_text),
+        text_cmp,
+    )
+
+
+def product_params_badges(
+    uniq,
+    divisible,
+    no_fixed_capacity,
+    capacity_label,
+    unit,
+    has_excluded,
+) -> rx.Component:
+    """Єдиний однорядковий набір бейджів облікових ознак позиції ТМЦ."""
+    return rx.flex(
+        rx.cond(uniq, status_badge("accent", "hash", "SN")),
+        rx.cond(
+            divisible,
+            status_badge(
+                "neutral",
+                "scissors",
+                rx.cond(
+                    no_fixed_capacity,
+                    f"Подільний: ∞ {unit}".strip(),
+                    f"Подільний: {capacity_label} {unit}".strip(),
+                ),
+            ),
+        ),
+        rx.cond(has_excluded, status_badge("warning", "eye-off", "Поза обліком")),
+        rx.cond(
+            (~uniq) & (~divisible) & (~has_excluded),
+            rx.text("Стандартний", size="1", color="gray", white_space="nowrap"),
+        ),
+        wrap="nowrap",
+        spacing="1",
+        align="center",
+    )
+
+
+def balance_mode_switch(value, on_change) -> rx.Component:
+    """Перемикач режиму перегляду залишків «Позиції | Одиниці та SN»."""
+    return rx.segmented_control.root(
+        rx.segmented_control.item("Позиції", value="positions"),
+        rx.segmented_control.item("Одиниці та SN", value="units"),
+        value=value,
+        on_change=on_change,
+    )
+
 
 def status_badge(kind: str, icon_name: str, label, **props) -> rx.Component:
     """Бейдж статусу/ознаки, який завжди поєднує іконку та текст (a11y)."""
@@ -111,21 +190,113 @@ def split_workspace(
     drawer_content: rx.Component,
     is_drawer_open,
 ) -> rx.Component:
-    """Адаптивний двоколонковий простір «таблиця + Split Inspector Drawer»."""
+    """Адаптивний двоколонковий простір «таблиця + фіксований Split Inspector Drawer»."""
     return rx.flex(
-        rx.box(main_content, flex="1", min_width="0", width="100%"),
+        rx.box(
+            main_content,
+            flex="1",
+            min_width="0",
+            min_height="0",
+            height="100%",
+            width="100%",
+            display="flex",
+            flex_direction="column",
+        ),
         rx.cond(
             is_drawer_open,
             rx.box(
                 drawer_content,
                 width=rx.breakpoints(initial="100%", lg="380px"),
+                height=rx.breakpoints(initial="auto", lg="100%"),
+                min_height="0",
                 flex_shrink="0",
+                display="flex",
+                flex_direction="column",
             ),
         ),
         direction=rx.breakpoints(initial="column", lg="row"),
         spacing="3",
-        align="start",
+        align="stretch",
+        flex="1",
+        min_height="0",
+        height="100%",
         width="100%",
+        overflow="hidden",
+    )
+
+
+def paginated_table_shell(
+    table_or_empty: rx.Component,
+    pagination_bar: rx.Component,
+    on_resize_event,
+) -> rx.Component:
+    """Обгортка таблиці з динамічною пагінацією, зафіксованою внизу сторінки."""
+    return rx.vstack(
+        rx.window_event_listener(on_resize=on_resize_event),
+        rx.box(
+            table_or_empty,
+            id="catalog-table-viewport",
+            flex="1",
+            min_height="0",
+            width="100%",
+            overflow_x="auto",
+            overflow_y="auto",
+        ),
+        rx.box(pagination_bar, flex_shrink="0", width="100%"),
+        spacing="2",
+        align="stretch",
+        flex="1",
+        min_height="0",
+        height="100%",
+        width="100%",
+    )
+
+
+def tab_scroll_panel(content: rx.Component, value: str) -> rx.Component:
+    """Прокручуване тіло вкладки 360°-картки без зміни display у прихованого Radix Tab."""
+    return rx.tabs.content(
+        rx.box(content, width="100%", padding_right="6px", padding_bottom="0.5rem"),
+        value=value,
+        flex="1",
+        min_height="0",
+        width="100%",
+        overflow_y="auto",
+        overflow_x="auto",
+    )
+
+
+def view_360_shell(
+    *,
+    hero_card: rx.Component,
+    stat_strip: rx.Component,
+    tabs_list: rx.Component,
+    tab_panels: Iterable[rx.Component],
+    active_tab,
+    on_tab_change,
+    delete_dialog: rx.Component,
+) -> rx.Component:
+    """Каркас 360°-картки: шапка, KPI та панель вкладок закріплені, скролиться лише вкладка."""
+    return rx.vstack(
+        rx.box(hero_card, flex_shrink="0", width="100%"),
+        rx.box(stat_strip, flex_shrink="0", width="100%"),
+        rx.tabs.root(
+            rx.box(tabs_list, flex_shrink="0", width="100%"),
+            *tab_panels,
+            value=active_tab,
+            on_change=on_tab_change,
+            display="flex",
+            flex_direction="column",
+            flex="1",
+            min_height="0",
+            width="100%",
+        ),
+        delete_dialog,
+        spacing="3",
+        align="stretch",
+        width="100%",
+        height="100%",
+        min_height="0",
+        overflow="hidden",
     )
 
 
@@ -175,24 +346,34 @@ def inspector_drawer(
 
     return rx.card(
         rx.vstack(
-            *header_children,
-            rx.skeleton(
-                rx.scroll_area(
-                    tabs_root,
-                    scrollbars="vertical",
-                    type="auto",
-                    max_height="calc(100vh - 20rem)",
-                    width="100%",
-                ),
-                loading=loading,
+            rx.vstack(
+                *header_children,
+                spacing="2",
+                align="stretch",
                 width="100%",
+                flex_shrink="0",
+            ),
+            rx.box(
+                rx.skeleton(tabs_root, loading=loading, width="100%"),
+                flex="1",
+                min_height="0",
+                width="100%",
+                overflow_y="auto",
+                overflow_x="hidden",
+                padding_right="4px",
             ),
             spacing="3",
             align="stretch",
             width="100%",
+            height="100%",
+            min_height="0",
         ),
         variant="surface",
         width="100%",
+        height="100%",
+        min_height="0",
+        display="flex",
+        flex_direction="column",
     )
 
 

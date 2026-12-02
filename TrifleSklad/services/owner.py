@@ -8,8 +8,17 @@ from TrifleSklad.audit.actions.owner import OwnerCreated, OwnerDeleted, OwnerUpd
 from TrifleSklad.dao.owner import OwnerDao
 from TrifleSklad.declared import StorageType, storage_type_list
 from TrifleSklad.models import Owner
-from TrifleSklad.services._catalog_helpers import format_reasons_message, unit_remain_text
-from TrifleSklad.services.catalog_dto import OwnerRow, StorageBreakdownRow, UnitDetailRow
+from TrifleSklad.services._catalog_helpers import (
+    format_reasons_message,
+    query_balance_positions,
+    unit_remain_text,
+)
+from TrifleSklad.services.catalog_dto import (
+    BalancePositionRow,
+    OwnerRow,
+    StorageBreakdownRow,
+    UnitDetailRow,
+)
 from TrifleSklad.services.errors import ServiceError
 
 
@@ -150,6 +159,26 @@ class OwnerService:
                 return rows, has_more
         except Exception as e:
             print(f"[OwnerService][get_owner_units][ERROR] {e}")
+            raise
+
+    def get_owner_positions(
+        self,
+        owner_id: int,
+        search: str = "",
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Tuple[List[BalancePositionRow], bool]:
+        try:
+            with rx.session() as session:
+                return query_balance_positions(
+                    session,
+                    owner_id=owner_id,
+                    search=search,
+                    limit=limit,
+                    offset=offset,
+                )
+        except Exception as e:
+            print(f"[OwnerService][get_owner_positions][ERROR] {e}")
             raise
 
     @staticmethod

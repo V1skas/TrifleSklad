@@ -8,6 +8,34 @@ from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
 
 
+MEASURE_CATALOG_TABLE_SCRIPT = (
+    "new Promise((resolve) => {"
+    "  requestAnimationFrame(() => requestAnimationFrame(() => {"
+    "    const box = document.getElementById('catalog-table-viewport');"
+    "    if (!box) { resolve(0); return; }"
+    "    const avail = box.clientHeight;"
+    "    if (!avail || avail < 80) { resolve(0); return; }"
+    "    const thead = box.querySelector('thead');"
+    "    const row = box.querySelector('tbody tr');"
+    "    const headH = thead ? thead.getBoundingClientRect().height : 40;"
+    "    const rowH = row ? Math.max(row.getBoundingClientRect().height, 42) : 44;"
+    "    const fit = Math.floor((avail - headH - 2) / rowH);"
+    "    resolve(Math.max(4, Math.min(100, fit)));"
+    "  }));"
+    "})"
+)
+
+
+def measure_catalog_table_event(callback):
+    """Запускає замір доступної висоти #catalog-table-viewport і передає число рядків."""
+    return rx.call_script(MEASURE_CATALOG_TABLE_SCRIPT, callback=callback)
+
+
+def resize_catalog_table_event(callback):
+    """Debounce-обробник ресайзу вікна для перерахунку динамічної пагінації."""
+    return rx.call_script(MEASURE_CATALOG_TABLE_SCRIPT, callback=callback).debounce(180)
+
+
 class CatalogInspectorMixin(AuditHistoryMixin, rx.State, mixin=True):
     """Спільний міксин списків каталогу:
     - серверна мульти-сортировка та пагінація;
@@ -24,6 +52,7 @@ class CatalogInspectorMixin(AuditHistoryMixin, rx.State, mixin=True):
     _current_page: int = 1
     _all_pages: int = 1
     _limit_items: int = 20
+    _viewport_limit: int = 0
     total_count: int = 0
 
     selected_id: int = 0
@@ -124,6 +153,22 @@ class CatalogInspectorMixin(AuditHistoryMixin, rx.State, mixin=True):
             return
         self.active_drawer_tab = tab
         self._ensure_drawer_tab_loaded(tab)
+
+    def _resolve_initial_limit(self, fallback: int) -> int:
+        return self._viewport_limit if self._viewport_limit > 0 else fallback
+
+    @rx.event
+    def apply_viewport_page_size(self, rows: int):
+        if not isinstance(rows, int) or rows <= 0:
+            return
+        clamped = max(4, min(100, rows))
+        self._viewport_limit = clamped
+        if clamped == self._limit_items:
+            return
+        first_idx = max(0, (self._current_page - 1) * self._limit_items)
+        self._limit_items = clamped
+        self._current_page = (first_idx // clamped) + 1
+        self._reload_list()
 
     @rx.event
     def toggle_sort(self, column: str):

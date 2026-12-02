@@ -269,3 +269,24 @@ class NdsRateRow(BaseModel):
     description: str = ""
     is_default: bool = False
     admissions_count: int = 0
+
+
+class BalancePositionRow(BaseModel):
+    """Агрегований рядок позиції каталогу ТМЦ на балансі власника, об'єкта або клієнта."""
+
+    catalog_id: int
+    title: str
+    category_title: str = "—"
+    unit: str = ""
+    uniq: bool = False
+    divisible: bool = False
+    no_fixed_capacity: bool = False
+    capacity_label: str = "—"
+    total_stock: float = 0.0
+    total_stock_label: str = "0"
+    units_count: int = 0
+    units_count_label: str = "0"
+    peers_count: int = 0
+    excluded_count: int = 0
+    has_excluded: bool = False
+    product_url: str = ""

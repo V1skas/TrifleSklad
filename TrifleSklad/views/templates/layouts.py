@@ -324,6 +324,7 @@ def page_wrapper(
     page_content: rx.Component,
     filter_panel: Optional[rx.Component] = None,
     on_mount=None,
+    scroll: bool = True,
 ) -> rx.Component:
     """Каркас окремої сторінки.
 
@@ -358,6 +359,9 @@ def page_wrapper(
             # ширини свого вмісту (типова причина, чому широкі таблиці
             # «вилазять» за межі сторінки замість прокрутки всередині).
             min_width="0",
+            min_height="0",
+            display="flex" if not scroll else "block",
+            flex_direction="column" if not scroll else "row",
             # Це єдиний скролл-контейнер тіла сторінки. padding_right тримає
             # вміст осторонь overlay-скролбара (macOS), який інакше малюється
             # ПОВЕРХ правого краю контенту. scrollbar-gutter не годиться —
@@ -370,8 +374,8 @@ def page_wrapper(
             padding_top="6px",
             padding_bottom="6px",
             padding_left="6px",
-            overflow_y="auto",
-            overflow_x="auto",
+            overflow_y="auto" if scroll else "hidden",
+            overflow_x="auto" if scroll else "hidden",
         )
     )
     extra = {"on_mount": on_mount} if on_mount is not None else {}
