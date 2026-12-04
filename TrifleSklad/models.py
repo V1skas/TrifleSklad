@@ -2,7 +2,7 @@ import sqlite3
 from datetime import datetime
 from typing import ClassVar, List, Optional
 
-from sqlalchemy import Column, DateTime, Text, event, func
+from sqlalchemy import Column, DateTime, Index, Text, event, func
 from sqlalchemy.engine import Engine
 from sqlmodel import Field, Relationship
 
@@ -192,6 +192,9 @@ class ProductCategory(rx.Model, table=True):
 
 class ProductCatalog(rx.Model, table=True):
     __tablename__ = "products_catalog" # type: ignore
+    __table_args__ = (
+        Index("ix_products_catalog_cat_alive", "id_category", "is_deleted"),
+    )
 
     # Table columns
     id: int = Field(primary_key=True) # type: ignore
@@ -245,6 +248,9 @@ class Supplier(rx.Model, table=True):
 
 class Storage(rx.Model, table=True):
     __tablename__ = "storages" # type: ignore
+    __table_args__ = (
+        Index("ix_storages_type_alive", "type", "is_deleted"),
+    )
 
     # Table columns
     id: int = Field(primary_key=True) # type: ignore
@@ -263,6 +269,13 @@ class Storage(rx.Model, table=True):
 
 class Product(rx.Model, table=True):
     __tablename__ = "products"
+    __table_args__ = (
+        Index("ix_products_catalog_alive", "id_product_catalog", "is_deleted"),
+        Index("ix_products_storage_alive", "id_storage", "is_deleted"),
+        Index("ix_products_owner_alive", "id_owner", "is_deleted"),
+        Index("ix_products_excluded_alive", "is_deleted", "excluded_from_accounting"),
+        Index("ix_products_serial_prefix", "serial_number", mysql_length=64),
+    )
 
     # Table columns
     id: int = Field(primary_key=True)
@@ -299,6 +312,10 @@ class MovementProducts(rx.Model, table=True):
 
 class Movement(rx.Model, table=True):
     __tablename__ = "movements"
+    __table_args__ = (
+        Index("ix_movements_in_storage_id", "id_incoming_storage", "id"),
+        Index("ix_movements_dst_storage_id", "id_destination_storage", "id"),
+    )
 
     # Table columns
     id: int = Field(primary_key=True)
@@ -331,6 +348,10 @@ class Movement(rx.Model, table=True):
 
 class MovementProductsCatalog(rx.Model, table=True):
     __tablename__ = "movements_products_catalog"
+    __table_args__ = (
+        Index("ix_mpc_catalog_movement", "id_product_catalog", "id_movement"),
+        Index("ix_mpc_movement", "id_movement"),
+    )
 
     # Table columns
     id: int = Field(primary_key=True)
@@ -372,6 +393,11 @@ class NDSRate(rx.Model, table=True):
 
 class Admission(rx.Model, table=True):
     __tablename__ = "admissions"
+    __table_args__ = (
+        Index("ix_admissions_supplier", "id_supplier"),
+        Index("ix_admissions_payment_type", "id_payment_type"),
+        Index("ix_admissions_nds_rate", "id_nds_rate"),
+    )
 
     # Table columns
     id: int = Field(primary_key=True, foreign_key="movements.id", default=None)

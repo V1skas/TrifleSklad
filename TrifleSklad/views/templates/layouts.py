@@ -103,7 +103,15 @@ def navbar_link(item: MenuItem) -> rx.Component:
         height="70%",
         underline="none",
     )
-    cond = _item_cond(item) if not item.children else _menu_visibility(item.children)
+    if not item.children:
+        cond = _item_cond(item)
+    else:
+        children_cond = _menu_visibility(item.children)
+        own_cond = _item_cond(item)
+        if own_cond is not None and children_cond is not None:
+            cond = own_cond | children_cond
+        else:
+            cond = children_cond if children_cond is not None else own_cond
     if cond is None:
         return rendered
     return rx.cond(cond, rendered, rx.fragment())
@@ -292,11 +300,21 @@ def section_sidebar(group: MenuItem) -> rx.Component:
 def active_section_sidebar() -> rx.Component:
     """Показує панель розділу, що відповідає поточному шляху (`git show
     dev:TrifleSklad/*/frontend.py::index` — своя панель на кожен розділ;
+    для «Каталогу» підключається інтегроване дерево категорій catalog_sidebar;
     «Заявки» — лист без панелі, як і в старому дизайні)."""
+    from TrifleSklad.views.templates.catalog_sidebar import catalog_sidebar
+
     groups_with_sidebar = [g for g in MAIN if g.children]
+    branches = [
+        (
+            g.url,
+            catalog_sidebar() if g.url == routes.CATALOG else section_sidebar(g),
+        )
+        for g in groups_with_sidebar
+    ]
     return rx.match(
         AppState.active_group_url,
-        *[(g.url, section_sidebar(g)) for g in groups_with_sidebar],
+        *branches,
         rx.fragment(),
     )
 
@@ -306,6 +324,7 @@ def page_wrapper(
     page_content: rx.Component,
     filter_panel: Optional[rx.Component] = None,
     on_mount=None,
+    scroll: bool = True,
 ) -> rx.Component:
     """Каркас окремої сторінки.
 
@@ -340,6 +359,9 @@ def page_wrapper(
             # ширини свого вмісту (типова причина, чому широкі таблиці
             # «вилазять» за межі сторінки замість прокрутки всередині).
             min_width="0",
+            min_height="0",
+            display="flex" if not scroll else "block",
+            flex_direction="column" if not scroll else "row",
             # Це єдиний скролл-контейнер тіла сторінки. padding_right тримає
             # вміст осторонь overlay-скролбара (macOS), який інакше малюється
             # ПОВЕРХ правого краю контенту. scrollbar-gutter не годиться —
@@ -352,8 +374,8 @@ def page_wrapper(
             padding_top="6px",
             padding_bottom="6px",
             padding_left="6px",
-            overflow_y="auto",
-            overflow_x="auto",
+            overflow_y="auto" if scroll else "hidden",
+            overflow_x="auto" if scroll else "hidden",
         )
     )
     extra = {"on_mount": on_mount} if on_mount is not None else {}

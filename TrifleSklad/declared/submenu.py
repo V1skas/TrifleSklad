@@ -32,16 +32,26 @@ MAIN: List[MenuItem] = [
             required_any=[Actions.SETTINGS_VIEW, Actions.SETTINGS_EDIT],
         ),
     ]),
-    MenuItem("Каталог", "book-marked", routes.CATALOG, children=[
-        MenuItem("Категорії ТМЦ", "tags", routes.CATALOG_CATEGORIES, required_action=Actions.CATEGORIES_LIST),
-        MenuItem("Каталог ТМЦ", "package", routes.CATALOG_PRODUCTS, required_action=Actions.PRODUCTS_LIST),
-        MenuItem("Власники ТМЦ", "user-round", routes.CATALOG_OWNERS, required_action=Actions.OWNERS_LIST),
-        MenuItem("Об'єкти підприємства", "warehouse", routes.CATALOG_STORAGES, required_action=Actions.STORAGE_LIST),
-        MenuItem("Клієнти", "users", routes.CATALOG_CLIENTS, required_action=Actions.CLIENT_LIST),
-        MenuItem("Постачальники", "truck", routes.CATALOG_SUPPLIERS, required_action=Actions.SUPPLIERS_LIST),
-        MenuItem("Типи оплат", "credit-card", routes.CATALOG_PAYMENT_TYPES, required_action=Actions.PAYMENT_TYPE_LIST),
-        MenuItem("Ставки ПДВ", "percent", routes.CATALOG_NDS_RATES, required_action=Actions.NDS_RATES_LIST),
-    ]),
+    MenuItem(
+        "Каталог",
+        "book-marked",
+        routes.CATALOG,
+        required_any=[
+            Actions.CATEGORIES_LIST,
+            Actions.CATEGORIES_CREATE,
+            Actions.CATEGORIES_EDIT,
+            Actions.CATEGORIES_DELETE,
+        ],
+        children=[
+            MenuItem("Каталог ТМЦ", "package", routes.CATALOG_PRODUCTS, required_action=Actions.PRODUCTS_LIST),
+            MenuItem("Власники ТМЦ", "user-round", routes.CATALOG_OWNERS, required_action=Actions.OWNERS_LIST),
+            MenuItem("Об'єкти підприємства", "warehouse", routes.CATALOG_STORAGES, required_action=Actions.STORAGE_LIST),
+            MenuItem("Клієнти", "users", routes.CATALOG_CLIENTS, required_action=Actions.CLIENT_LIST),
+            MenuItem("Постачальники", "truck", routes.CATALOG_SUPPLIERS, required_action=Actions.SUPPLIERS_LIST),
+            MenuItem("Типи оплат", "credit-card", routes.CATALOG_PAYMENT_TYPES, required_action=Actions.PAYMENT_TYPE_LIST),
+            MenuItem("Ставки ПДВ", "percent", routes.CATALOG_NDS_RATES, required_action=Actions.NDS_RATES_LIST),
+        ],
+    ),
     # Групування за типом дії (старий дизайн мав плаский список — тут додано
     # угруповання «Видача»/«Повернення», щоб пункти одного типу дії стояли
     # разом; механіка згортання — та сама, що й для розділів верхнього рівня.

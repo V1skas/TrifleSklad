@@ -1,18 +1,29 @@
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, List, Optional, Tuple, cast
 
 import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.declared import format_amount
+from TrifleSklad.declared import StorageType, format_amount
 from TrifleSklad.models import ProductCatalog, ProductCategory
+from TrifleSklad.movement.list_mixin import SCROLL_TOP_SCRIPT
+from TrifleSklad.services.catalog_dto import (
+    CatalogMovementRow,
+    CatalogProductRow,
+    CatalogUnitRow,
+    StorageBreakdownRow,
+    UnitDetailRow,
+)
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.product_catalog import ProductCatalogService
 from TrifleSklad.services.product_category import ProductCategoryService
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
-from TrifleSklad.states.list_filter_mixin import SearchFilterMixin
+from TrifleSklad.states.catalog_inspector_mixin import (
+    CatalogInspectorMixin,
+    measure_catalog_table_event,
+)
 
 ALL = "all"
 
@@ -27,11 +38,7 @@ def _parse_positive_capacity(value: str) -> float:
 
 
 class CategoryCreateMixin(rx.State, mixin=True):
-    """Створення нової категорії прямо з форми товару.
-
-    Підмішується в Add/Edit стани товару — обидва мають `item`,
-    `list_categories` та метод `_load_categories`, на які спирається міксин.
-    """
+    """Створення нової категорії прямо з форми товару."""
 
     is_create_category_open: bool = False
     new_category_title: str = ""
@@ -59,130 +66,430 @@ class CategoryCreateMixin(rx.State, mixin=True):
         self.new_category_description = value
 
     @rx.event
-    def create_category(self):
-        if not self.has_permission(Action.CATEGORIES_CREATE):
-            return rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
+    async def create_category(self):
+        host = cast(Any, self)
+        if not host.has_permission(Action.CATEGORIES_CREATE):
+            yield rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
+            return
 
         title = self.new_category_title.strip()
         if title == "":
-            return rx.toast.error("Вкажіть назву категорії!")
+            yield rx.toast.error("Вкажіть назву категорії!")
+            return
 
-        category = ProductCategory(title=title, description=self.new_category_description.strip() or None)
+        actor_login = host.user.login if host.user is not None else ""
+        category = ProductCategory(
+            title=title,
+            description=self.new_category_description.strip() or None,
+        )
         try:
-            new_category = ProductCategoryService().add_one(category, self.user.login)
+            new_category = ProductCategoryService().add_one(category, actor_login)
         except ServiceError as e:
-            return rx.toast.error(str(e))
+            yield rx.toast.error(str(e))
+            return
         except Exception:
-            return rx.toast.error("Під час виконання запиту трапилась помилка. Спробуйте ще раз.")
+            yield rx.toast.error("Під час виконання запиту трапилась помилка. Спробуйте ще раз.")
+            return
 
-        # Перезавантажуємо список і одразу обираємо нову категорію в товарі.
-        self._load_categories()
-        self.item.id_category = new_category.id
+        host._load_categories()
+        host.item.id_category = new_category.id
         self.is_create_category_open = False
         self._reset_new_category()
-        return rx.toast.success("Категорію створено та обрано!")
+        from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+        sidebar = await self.get_state(CatalogSidebarState)
+        sidebar.refresh_sidebar()
+        yield rx.toast.success("Категорію створено та обрано!")
 
 
-class ListProductsState(SearchFilterMixin, AppState):
-    items: Optional[Sequence[ProductCatalog]] = None
+class ListProductsState(CatalogInspectorMixin, AppState):
+    HISTORY_TABLE = "products"
+    HISTORY_ACTION = Action.PRODUCTS_HISTORY
+    HISTORY_DETAIL_ACTION = Action.PRODUCTS_HISTORY_DETAIL
+    DEFAULT_SORT_SPECS = [("title", "asc")]
+    DEFAULT_DRAWER_TAB = "units"
+
     in_progress: bool = True
+    items: List[CatalogProductRow] = []
+    unit_items: List[CatalogUnitRow] = []
+    view_mode: str = "positions"
+    search_str: str = ""
+    chip_filter: str = "all"
+    active_category_id: str = ALL
+    breadcrumbs: List[Tuple[str, str]] = []
 
-    _current_page: int = 1
-    _all_pages: int = 1
-    _limit_items: int = 20
-    search_str: Optional[str] = None
-    filter_category_id: str = ALL
-    list_categories: List[Tuple[str, str]] = []
-
-    def _load_items(self):
-        self._all_pages, self.items = ProductCatalogService().get_page(
-            page=self._current_page,
-            limit=self._limit_items,
-            search_str=self.search_str,
-            category_id=self.filter_category_id,
-        )
-
-    @rx.var
-    def get_current_page(self) -> str:
-        return str(self._current_page)
-
-    @rx.var
-    def get_all_pages(self) -> str:
-        return str(self._all_pages)
+    # Дані активного Drawer
+    selected_item: Optional[CatalogProductRow] = None
+    drawer_units: List[UnitDetailRow] = []
+    drawer_units_has_more: bool = False
+    drawer_units_offset: int = 0
+    drawer_units_search: str = ""
+    drawer_units_storage_id: str = ALL
+    drawer_storage_options: List[Tuple[str, str]] = []
+    drawer_breakdown: List[StorageBreakdownRow] = []
+    drawer_movements: List[CatalogMovementRow] = []
 
     @rx.var
-    def get_search_str(self) -> str:
-        return self.search_str if self.search_str is not None else ""
+    def is_units_mode(self) -> bool:
+        return self.view_mode == "units"
 
     @rx.var
     def has_items(self) -> bool:
-        return self.items is not None and len(self.items) > 0
+        if self.view_mode == "units":
+            return len(self.unit_items) > 0
+        return len(self.items) > 0
 
     @rx.var
     def has_active_filters(self) -> bool:
-        return bool(self.search_str) or self.filter_category_id != ALL
+        return (
+            bool(self.search_str.strip())
+            or self.chip_filter != "all"
+            or self.active_category_id != ALL
+        )
 
     @rx.var
-    def capacity_labels(self) -> Dict[int, str]:
-        """Ємність без зайвого «.0» для дробових значень (TS-56) — ключ по id,
-        бо `item` у foreach лишається сирою моделлю ProductCatalog."""
-        return {i.id: format_amount(i.capacity) for i in (self.items or [])}
+    def has_breadcrumbs(self) -> bool:
+        return self.active_category_id != ALL and len(self.breadcrumbs) > 0
+
+    @rx.var
+    def active_category_int(self) -> int:
+        return int(self.active_category_id) if self.active_category_id.isdigit() else 0
+
+    @rx.var
+    def can_view_units_report(self) -> bool:
+        return Action.REPORTS_UNITS in self.user_actions
+
+    @rx.var
+    def can_view_storages(self) -> bool:
+        return Action.STORAGE_VIEW in self.user_actions
+
+    @rx.var
+    def can_view_clients(self) -> bool:
+        return Action.CLIENT_VIEW in self.user_actions
+
+    @rx.var
+    def drawer_title(self) -> str:
+        return self.selected_item.title if self.selected_item is not None else ""
+
+    @rx.var
+    def drawer_subtitle(self) -> str:
+        if self.selected_item is None:
+            return ""
+        unit = self.selected_item.unit or "без од. вим."
+        return f"{self.selected_item.category_title} • {unit}"
+
+    @rx.var
+    def drawer_capacity_label(self) -> str:
+        return self.selected_item.capacity_label if self.selected_item is not None else "—"
+
+    @rx.var
+    def drawer_total_stock_label(self) -> str:
+        return self.selected_item.total_stock_label if self.selected_item is not None else "0"
+
+    @rx.var
+    def drawer_units_count_label(self) -> str:
+        return self.selected_item.units_count_label if self.selected_item is not None else "0"
+
+    @rx.var
+    def drawer_storages_count(self) -> int:
+        return self.selected_item.storages_count if self.selected_item is not None else 0
+
+    @rx.var
+    def drawer_description(self) -> str:
+        return (self.selected_item.description or "—") if self.selected_item is not None else "—"
+
+    def _load_breadcrumbs(self) -> None:
+        if self.active_category_id != ALL and self.active_category_id.isdigit():
+            self.breadcrumbs = ProductCategoryService().get_breadcrumb_nodes(
+                int(self.active_category_id)
+            )
+        else:
+            self.breadcrumbs = []
+
+    def _reload_list(self) -> None:
+        svc = ProductCatalogService()
+        if self.view_mode == "units":
+            self.total_count, self._all_pages, self.unit_items = svc.get_units_page_by_branch(
+                category_id=self.active_category_id,
+                search_str=self.search_str,
+                chip_filter=self.chip_filter,
+                sort_specs=self.sort_specs,
+                page=self._current_page,
+                limit=self._limit_items,
+            )
+            self.items = []
+        else:
+            self.total_count, self._all_pages, self.items = svc.get_page_with_stats(
+                page=self._current_page,
+                limit=self._limit_items,
+                search_str=self.search_str,
+                category_id=self.active_category_id,
+                chip_filter=self.chip_filter,
+                sort_specs=self.sort_specs,
+            )
+            self.unit_items = []
+        if self._current_page > self._all_pages:
+            self._current_page = self._all_pages
+
+    def _reset_drawer_payload(self) -> None:
+        self.drawer_units = []
+        self.drawer_units_has_more = False
+        self.drawer_units_offset = 0
+        self.drawer_units_search = ""
+        self.drawer_units_storage_id = ALL
+        self.drawer_storage_options = []
+        self.drawer_breakdown = []
+        self.drawer_movements = []
+        self.history_entries = []
+        self.history_has_more = False
+
+    def _load_drawer_units(self, *, reset: bool) -> None:
+        if self.selected_id <= 0:
+            return
+        offset = 0 if reset else self.drawer_units_offset
+        storage_id = (
+            int(self.drawer_units_storage_id)
+            if self.drawer_units_storage_id.isdigit()
+            else None
+        )
+        rows, has_more = ProductCatalogService().get_units_for_catalog(
+            self.selected_id,
+            storage_id=storage_id,
+            search=self.drawer_units_search,
+            limit=self.DRAWER_UNITS_LIMIT,
+            offset=offset,
+        )
+        if reset:
+            self.drawer_units = rows
+            self.drawer_units_offset = len(rows)
+        else:
+            self.drawer_units = self.drawer_units + rows
+            self.drawer_units_offset = offset + len(rows)
+        self.drawer_units_has_more = has_more
+
+    def _load_drawer_tab(self, tab: str) -> None:
+        svc = ProductCatalogService()
+        if tab == "units":
+            self.drawer_storage_options = svc.get_storage_options_for_catalog(self.selected_id)
+            self._load_drawer_units(reset=True)
+        elif tab == "summary":
+            self.drawer_breakdown = svc.get_storage_breakdown(self.selected_id)
+        elif tab == "movements":
+            self.drawer_movements = svc.get_recent_movements(self.selected_id, limit=20)
+        elif tab == "history":
+            self._load_history(self.selected_id)
+
+    def _check_can_delete(self, item_id: int) -> Tuple[bool, str]:
+        return ProductCatalogService().can_delete(item_id)
+
+    def _execute_delete(self, item_id: int) -> bool:
+        actor = self.user.login if self.user is not None else ""
+        return ProductCatalogService().delete_one(item_id, actor)
+
+    async def _after_delete_refresh(self) -> None:
+        from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+        sidebar = await self.get_state(CatalogSidebarState)
+        sidebar.refresh_sidebar()
+
+    def apply_category_from_sidebar(self, cat_id: str) -> None:
+        self.active_category_id = cat_id or ALL
+        self._current_page = 1
+        self._load_breadcrumbs()
+        self._reload_list()
+
+    def refresh_after_category_change(self, cat_id: str) -> None:
+        self.active_category_id = cat_id or ALL
+        self._load_breadcrumbs()
+        self._reload_list()
 
     @rx.event
-    def on_load(self):
+    async def on_load(self):
         guard = self.access_guard(Action.PRODUCTS_LIST)
         if guard is not None:
             yield guard
             return
         try:
             self.in_progress = True
-            self._limit_items = SettingsService.get_int("default_page_size")
-            self._current_page = 1
-            self.is_filter_open = False
-            self.search_str = None
-            self.filter_category_id = ALL
-            # Формат (label, id) — інвертований відносно (id, label) сервісу,
-            # бо селект фільтра тут рендерить value=id, label=назва.
-            self.list_categories = [(label, id) for id, label in ProductCategoryService().get_hierarchy_options()]
-            self._load_items()
+            self._limit_items = self._resolve_initial_limit(
+                SettingsService.get_int("default_page_size")
+            )
+            qparams = self.router.url.query_parameters
+            cat_q = qparams.get("cat", "")
+            chip_q = qparams.get("chip", "")
+            is_returning = self._consume_return_flag()
+
+            if cat_q or chip_q:
+                self._initialized = True
+                self.view_mode = "positions"
+                self.sort_specs = [("title", "asc")]
+                self.search_str = ""
+                self.active_category_id = cat_q if cat_q else ALL
+                self.chip_filter = chip_q if chip_q else "all"
+                self._current_page = 1
+                self.is_drawer_open = False
+                self.selected_id = 0
+                self.selected_item = None
+                self._loaded_drawer_tabs = []
+                self._reset_drawer_payload()
+            elif not is_returning:
+                self._initialized = True
+                self.view_mode = "positions"
+                self.sort_specs = [("title", "asc")]
+                self.search_str = ""
+                self.chip_filter = "all"
+                self.active_category_id = ALL
+                self._current_page = 1
+                self.is_drawer_open = False
+                self.selected_id = 0
+                self.selected_item = None
+                self._loaded_drawer_tabs = []
+                self._reset_drawer_payload()
+
+            from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+            sidebar = await self.get_state(CatalogSidebarState)
+            sidebar.active_category_id = self.active_category_id
+
+            self._load_breadcrumbs()
+            self._reload_list()
+
+            if is_returning and self.is_drawer_open and self.selected_id > 0:
+                matched = next((r for r in self.items if r.id == self.selected_id), None)
+                if matched is not None:
+                    self.selected_item = matched
+                self._loaded_drawer_tabs = []
+                self._load_drawer_tab(self.active_drawer_tab)
+                self._loaded_drawer_tabs = [self.active_drawer_tab]
+
             self.in_progress = False
+            yield measure_catalog_table_event(ListProductsState.apply_viewport_page_size)
         except Exception:
             self.in_progress = False
             yield rx.toast.error("Під час виконання запиту сталася помилка. Спробуйте знову.")
 
     @rx.event
+    def set_view_mode(self, value: str | list[str]):
+        mode = value[0] if isinstance(value, list) else value
+        if mode not in ("positions", "units") or mode == self.view_mode:
+            return
+        self.view_mode = mode
+        self._current_page = 1
+        self.sort_specs = [("id", "desc")] if mode == "units" else [("title", "asc")]
+        if mode == "units":
+            self.is_drawer_open = False
+        self._reload_list()
+        return measure_catalog_table_event(ListProductsState.apply_viewport_page_size)
+
+    @rx.event
     def set_search_str(self, value: str):
-        # Гарячий пошук: фільтруємо одразу по вводу (з debounce у полі).
-        self.search_str = value if value != "" else None
+        self.search_str = value
         self._current_page = 1
-        self._load_items()
+        self._reload_list()
 
     @rx.event
-    def set_filter_category_id(self, value: str):
-        self.filter_category_id = value
+    def set_chip_filter(self, chip: str):
+        self.chip_filter = chip
         self._current_page = 1
-        self._load_items()
+        self._reload_list()
 
     @rx.event
-    def current_page_increment(self):
-        if self._current_page + 1 <= self._all_pages:
-            self._current_page += 1
-            self._load_items()
+    async def select_breadcrumb(self, cat_id: str):
+        self.active_category_id = cat_id or ALL
+        self._current_page = 1
+        from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+        sidebar = await self.get_state(CatalogSidebarState)
+        sidebar.active_category_id = self.active_category_id
+        self._load_breadcrumbs()
+        self._reload_list()
+        return measure_catalog_table_event(ListProductsState.apply_viewport_page_size)
 
     @rx.event
-    def current_page_decrement(self):
-        if self._current_page > 1:
-            self._current_page -= 1
-            self._load_items()
+    async def reset_all_filters(self):
+        self.search_str = ""
+        self.chip_filter = "all"
+        self.active_category_id = ALL
+        self._current_page = 1
+        self.sort_specs = [("id", "desc")] if self.view_mode == "units" else [("title", "asc")]
+        from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+        sidebar = await self.get_state(CatalogSidebarState)
+        sidebar.active_category_id = ALL
+        self._load_breadcrumbs()
+        self._reload_list()
+        yield rx.call_script(SCROLL_TOP_SCRIPT)
+        yield measure_catalog_table_event(ListProductsState.apply_viewport_page_size)
 
     @rx.event
-    def on_change_current_page(self, value: str):
-        if value != "" and 0 < int(value) <= self._all_pages:
-            self._current_page = int(value)
-            self._load_items()
+    def open_row_drawer(self, item_id: int):
+        row = next((r for r in self.items if r.id == item_id), None)
+        if row is not None:
+            self.selected_item = row
+        self._open_drawer_for(item_id, self.DEFAULT_DRAWER_TAB)
+
+    @rx.event
+    def set_drawer_units_search(self, value: str):
+        self.drawer_units_search = value
+        self._load_drawer_units(reset=True)
+
+    @rx.event
+    def set_drawer_units_storage_id(self, value: str):
+        self.drawer_units_storage_id = value or ALL
+        self._load_drawer_units(reset=True)
+
+    @rx.event
+    def load_more_drawer_units(self):
+        if self.drawer_units_has_more:
+            self._load_drawer_units(reset=False)
+
+    @rx.event
+    def open_view_360(self, item_id: int):
+        self._keep_drawer_on_return = True
+        return rx.redirect(f"{routes.CATALOG_PRODUCTS_VIEW_ID}{item_id}")
+
+    @rx.event
+    def open_edit_form(self, item_id: int):
+        self._keep_drawer_on_return = True
+        return rx.redirect(f"{routes.CATALOG_PRODUCTS_EDIT_ID}{item_id}")
+
+    @rx.event
+    def open_unit_view(self, unit_id: int):
+        self._keep_drawer_on_return = True
+        return rx.redirect(f"{routes.REPORTS_UNITS_VIEW_ID}{unit_id}")
+
+    @rx.event
+    def open_breakdown_from_drawer(self, storage_type: int, storage_id: int):
+        if storage_id <= 0:
+            return
+        if storage_type == StorageType.CLIENT:
+            if not self.has_permission(Action.CLIENT_VIEW):
+                return
+            self._keep_drawer_on_return = True
+            return rx.redirect(f"{routes.CATALOG_CLIENTS_VIEW_ID}{storage_id}")
+        if not self.has_permission(Action.STORAGE_VIEW):
+            return
+        self._keep_drawer_on_return = True
+        return rx.redirect(f"{routes.CATALOG_STORAGES_VIEW_ID}{storage_id}")
+
+    @rx.event
+    def open_movement_from_drawer(self, url: str):
+        if not url:
+            return
+        self._keep_drawer_on_return = True
+        return rx.redirect(url)
+
+    @rx.event
+    def request_delete_selected(self):
+        if not self.has_permission(Action.PRODUCTS_DELETE):
+            return rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
+        if self.selected_item is None:
+            return
+        self._prepare_delete_dialog(self.selected_item.id, self.selected_item.title)
 
     @rx.event
     def on_click_add(self):
+        self._keep_drawer_on_return = True
         return rx.redirect(routes.CATALOG_PRODUCTS_ADD)
 
 
@@ -191,9 +498,6 @@ class AddProductsState(CategoryCreateMixin, AppState):
     in_process: bool = False
     list_categories: List[Tuple[str, str]] = []
     all_units_cache: List[str] = []
-    # Сира строка поля «Місткість» (як price_input в admission) — інакше дробове
-    # значення переформатується на кожен ввід через format_amount і губить крапку
-    # («0.» → «0» під час набору «0.75»).
     capacity_input: str = "0"
 
     def _load_categories(self):
@@ -240,7 +544,7 @@ class AddProductsState(CategoryCreateMixin, AppState):
 
     @rx.event
     def set_title(self, value: str):
-        self.item.title = value if value != "" else None
+        self.item.title = value
 
     @rx.event
     def set_description(self, value: str):
@@ -252,27 +556,23 @@ class AddProductsState(CategoryCreateMixin, AppState):
 
     @rx.event
     def set_unit(self, value: str):
-        self.item.unit = value if value != "" else None
+        self.item.unit = value
 
     @rx.event
     def set_divisible(self, value: bool):
-        # Товар із серійним номером (uniq) не може бути подільним.
         if self.item.uniq:
             self.item.divisible = False
             return
         self.item.divisible = value
-        # «Без фіксованої ємності» має сенс лише для подільного ТМЦ.
         if not value:
             self.item.no_fixed_capacity = False
 
     @rx.event
     def set_capacity(self, value: str):
         self.capacity_input = value
-        # Товар із серійним номером завжди має місткість 1.
         if self.item.uniq:
             self.item.capacity = 1
             return
-        # Для товару без фіксованої ємності поле неактивне — тримаємо 0.
         if self.item.no_fixed_capacity:
             self.item.capacity = 0
             return
@@ -280,7 +580,6 @@ class AddProductsState(CategoryCreateMixin, AppState):
 
     @rx.event
     def set_no_fixed_capacity(self, value: bool):
-        # Тумблер доступний лише для подільного неунікального ТМЦ.
         if self.item.uniq or not self.item.divisible:
             self.item.no_fixed_capacity = False
             return
@@ -293,14 +592,13 @@ class AddProductsState(CategoryCreateMixin, AppState):
     def set_uniq(self, value: bool):
         self.item.uniq = value
         if value:
-            # Серійний номер ⇒ неподільний, місткість = 1, без «без фіксованої ємності».
             self.item.divisible = False
             self.item.capacity = 1
             self.item.no_fixed_capacity = False
             self.capacity_input = "1"
 
     @rx.event
-    def on_save(self):
+    async def on_save(self):
         if not self.has_permission(Action.PRODUCTS_CREATE):
             yield rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
             return
@@ -325,7 +623,12 @@ class AddProductsState(CategoryCreateMixin, AppState):
         if self.item.uniq:
             self.item.capacity = 1
         try:
-            self.item = ProductCatalogService().add_one(self.item, self.user.login)
+            actor = self.user.login if self.user is not None else ""
+            self.item = ProductCatalogService().add_one(self.item, actor)
+            from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+            sidebar = await self.get_state(CatalogSidebarState)
+            sidebar.refresh_sidebar()
             yield rx.toast.success("Товар додано!")
             yield rx.redirect(routes.CATALOG_PRODUCTS_VIEW_ID + str(self.item.id), replace=True)
         except ServiceError as e:
@@ -339,7 +642,6 @@ class EditProductsState(CategoryCreateMixin, AppState):
     in_process: bool = False
     list_categories: List[Tuple[str, str]] = []
     all_units_cache: List[str] = []
-    # Сира строка поля «Місткість» — див. пояснення в AddProductsState.
     capacity_input: str = "0"
 
     def _load_categories(self):
@@ -399,7 +701,7 @@ class EditProductsState(CategoryCreateMixin, AppState):
 
     @rx.event
     def set_title(self, value: str):
-        self.item.title = value if value != "" else None
+        self.item.title = value
 
     @rx.event
     def set_description(self, value: str):
@@ -411,7 +713,7 @@ class EditProductsState(CategoryCreateMixin, AppState):
 
     @rx.event
     def set_unit(self, value: str):
-        self.item.unit = value if value != "" else None
+        self.item.unit = value
 
     @rx.event
     def set_divisible(self, value: bool):
@@ -435,7 +737,6 @@ class EditProductsState(CategoryCreateMixin, AppState):
 
     @rx.event
     def set_no_fixed_capacity(self, value: bool):
-        # Тумблер доступний лише для подільного неунікального ТМЦ.
         if self.item.uniq or not self.item.divisible:
             self.item.no_fixed_capacity = False
             return
@@ -454,7 +755,7 @@ class EditProductsState(CategoryCreateMixin, AppState):
             self.capacity_input = "1"
 
     @rx.event
-    def on_save(self):
+    async def on_save(self):
         if not self.has_permission(Action.PRODUCTS_EDIT):
             yield rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
             return
@@ -479,7 +780,12 @@ class EditProductsState(CategoryCreateMixin, AppState):
         if self.item.uniq:
             self.item.capacity = 1
         try:
-            self.item = ProductCatalogService().edit_one(self.item, self.user.login)
+            actor = self.user.login if self.user is not None else ""
+            self.item = ProductCatalogService().edit_one(self.item, actor)
+            from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+            sidebar = await self.get_state(CatalogSidebarState)
+            sidebar.refresh_sidebar()
             yield rx.toast.success("Товар успішно змінено!")
             yield rx.redirect(routes.CATALOG_PRODUCTS_VIEW_ID + str(self.item.id), replace=True)
         except ServiceError as e:
@@ -496,17 +802,45 @@ class ViewProductsState(AuditHistoryMixin, AppState):
     item: Optional[ProductCatalog] = None
     in_process: bool = True
 
+    active_tab: str = "stocks"
+    _loaded_tabs: List[str] = []
+    breadcrumbs: List[Tuple[str, str]] = []
+
+    stat_stock_label: str = "0"
+    stat_units_count: int = 0
+    stat_storages_count: int = 0
+    stat_excluded_count: int = 0
+
+    breakdown_rows: List[StorageBreakdownRow] = []
+    unit_rows: List[UnitDetailRow] = []
+    units_has_more: bool = False
+    units_offset: int = 0
+    units_search: str = ""
+    units_storage_id: str = ALL
+    storage_options: List[Tuple[str, str]] = []
+    movement_rows: List[CatalogMovementRow] = []
+
+    delete_dialog_open: bool = False
+    delete_allowed: bool = False
+    delete_blocked_reason: str = ""
+
     @rx.var
     def title(self) -> str:
         return self.item.title if self.item is not None and self.item.title is not None else ""
 
     @rx.var
     def description(self) -> str:
-        return self.item.description if self.item is not None and self.item.description is not None else ""
+        return (self.item.description or "—") if self.item is not None else "—"
 
     @rx.var
     def category(self) -> str:
-        return self.item.category.title if self.item is not None and self.item.category is not None else ""
+        return self.item.category.title if self.item is not None and self.item.category is not None else "—"
+
+    @rx.var
+    def category_breadcrumb_text(self) -> str:
+        if self.breadcrumbs:
+            return " / ".join(label for _cid, label in self.breadcrumbs)
+        return self.category
 
     @rx.var
     def unit(self) -> str:
@@ -522,15 +856,58 @@ class ViewProductsState(AuditHistoryMixin, AppState):
 
     @rx.var
     def capacity(self) -> str:
-        return format_amount(self.item.capacity) if self.item is not None and self.item.capacity is not None else ""
+        return format_amount(self.item.capacity) if self.item is not None and self.item.capacity is not None else "0"
 
     @rx.var
     def no_fixed_capacity(self) -> bool:
         return bool(self.item.no_fixed_capacity) if self.item is not None else False
 
     @rx.var
-    def count(self) -> str:
-        return str(self.item.count) if self.item is not None and self.item.count is not None else ""
+    def can_view_units_report(self) -> bool:
+        return Action.REPORTS_UNITS in self.user_actions
+
+    @rx.var
+    def can_view_storages(self) -> bool:
+        return Action.STORAGE_VIEW in self.user_actions
+
+    @rx.var
+    def can_view_clients(self) -> bool:
+        return Action.CLIENT_VIEW in self.user_actions
+
+    def _load_units(self, *, reset: bool) -> None:
+        if self.item is None:
+            return
+        offset = 0 if reset else self.units_offset
+        storage_id = int(self.units_storage_id) if self.units_storage_id.isdigit() else None
+        rows, has_more = ProductCatalogService().get_units_for_catalog(
+            self.item.id,
+            storage_id=storage_id,
+            search=self.units_search,
+            limit=50,
+            offset=offset,
+        )
+        if reset:
+            self.unit_rows = rows
+            self.units_offset = len(rows)
+        else:
+            self.unit_rows = self.unit_rows + rows
+            self.units_offset = offset + len(rows)
+        self.units_has_more = has_more
+
+    def _ensure_tab_loaded(self, tab: str) -> None:
+        if self.item is None or tab in self._loaded_tabs:
+            return
+        svc = ProductCatalogService()
+        if tab == "stocks":
+            self.breakdown_rows = svc.get_storage_breakdown(self.item.id)
+        elif tab == "units":
+            self.storage_options = svc.get_storage_options_for_catalog(self.item.id)
+            self._load_units(reset=True)
+        elif tab == "movements":
+            self.movement_rows = svc.get_recent_movements(self.item.id, limit=30)
+        elif tab == "history":
+            self._load_history(self.item.id)
+        self._loaded_tabs = self._loaded_tabs + [tab]
 
     @rx.event
     def on_load(self, id: str = ""):
@@ -541,16 +918,80 @@ class ViewProductsState(AuditHistoryMixin, AppState):
             return
         try:
             self.in_process = True
-            self.item = ProductCatalogService().get_by_id(int(id))
-            self.in_process = False
+            svc = ProductCatalogService()
+            self.item = svc.get_by_id(int(id))
             if self.item is None:
+                self.in_process = False
                 yield rx.redirect(routes.CATALOG_PRODUCTS)
                 yield rx.toast.error("Запис не знайдено!")
                 return
-            self._load_history(self.item.id)
+
+            self.active_tab = "stocks"
+            self._loaded_tabs = []
+            self.units_search = ""
+            self.units_storage_id = ALL
+            self.unit_rows = []
+            self.movement_rows = []
+            self.history_entries = []
+            self.history_has_more = False
+
+            (
+                self.stat_stock_label,
+                self.stat_units_count,
+                self.stat_storages_count,
+                self.stat_excluded_count,
+            ) = svc.get_catalog_summary_stats(self.item.id)
+
+            if self.item.id_category is not None:
+                self.breadcrumbs = ProductCategoryService().get_breadcrumb_nodes(
+                    self.item.id_category
+                )
+            else:
+                self.breadcrumbs = []
+
+            self._ensure_tab_loaded("stocks")
+            self.in_process = False
         except Exception:
             self.in_process = False
             yield rx.toast.error("Під час виконання запиту сталася помилка. Спробуйте знову.")
+
+    @rx.event
+    def set_active_tab(self, tab: str):
+        if not tab:
+            return
+        self.active_tab = tab
+        self._ensure_tab_loaded(tab)
+
+    @rx.event
+    def set_units_search(self, value: str):
+        self.units_search = value
+        self._load_units(reset=True)
+
+    @rx.event
+    def set_units_storage_id(self, value: str):
+        self.units_storage_id = value or ALL
+        self._load_units(reset=True)
+
+    @rx.event
+    def load_more_units(self):
+        if self.units_has_more:
+            self._load_units(reset=False)
+
+    @rx.event
+    def open_unit_row(self, unit_id: int):
+        if self.has_permission(Action.REPORTS_UNITS) and unit_id > 0:
+            return rx.redirect(f"{routes.REPORTS_UNITS_VIEW_ID}{unit_id}")
+
+    @rx.event
+    def open_breakdown_row(self, storage_type: int, storage_id: int):
+        if storage_id <= 0:
+            return
+        if storage_type == StorageType.CLIENT:
+            if self.has_permission(Action.CLIENT_VIEW):
+                return rx.redirect(f"{routes.CATALOG_CLIENTS_VIEW_ID}{storage_id}")
+            return
+        if self.has_permission(Action.STORAGE_VIEW):
+            return rx.redirect(f"{routes.CATALOG_STORAGES_VIEW_ID}{storage_id}")
 
     @rx.event
     def on_click_edit(self):
@@ -559,15 +1000,46 @@ class ViewProductsState(AuditHistoryMixin, AppState):
         return rx.redirect(routes.CATALOG_PRODUCTS_EDIT_ID + str(self.item.id))
 
     @rx.event
-    def on_click_delete(self):
+    def open_delete_dialog(self):
+        if not self.has_permission(Action.PRODUCTS_DELETE):
+            return rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
+        if self.item is None:
+            return
+        allowed, reason = ProductCatalogService().can_delete(self.item.id)
+        self.delete_allowed = allowed
+        self.delete_blocked_reason = reason
+        self.delete_dialog_open = True
+
+    @rx.event
+    def set_delete_dialog_open(self, value: bool):
+        self.delete_dialog_open = value
+
+    @rx.event
+    async def on_click_delete(self):
         if not self.has_permission(Action.PRODUCTS_DELETE):
             yield rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
             return
         if self.item is None:
             return
-        if ProductCatalogService().delete_one(self.item.id, self.user.login):
+        actor = self.user.login if self.user is not None else ""
+        try:
+            ok = ProductCatalogService().delete_one(self.item.id, actor)
+        except ServiceError as e:
+            yield rx.toast.warning(str(e))
+            return
+        except Exception:
+            yield rx.toast.error("Під час видалення сталася помилка.")
+            return
+
+        if ok:
+            self.delete_dialog_open = False
+            from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+            sidebar = await self.get_state(CatalogSidebarState)
+            sidebar.refresh_sidebar()
+            list_state = await self.get_state(ListProductsState)
+            list_state._reload_list()
             yield rx.toast.success("Товар видалено!")
-            yield ListProductsState.on_load()
             yield rx.redirect(routes.CATALOG_PRODUCTS)
         else:
             yield rx.toast.error("Помилка! Товар не знайдено.")

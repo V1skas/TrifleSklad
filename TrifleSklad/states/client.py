@@ -1,4 +1,4 @@
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional, Tuple
 
 import reflex as rx
 
@@ -7,46 +7,134 @@ from TrifleSklad.actions import Action
 from TrifleSklad.dao_legacy import WorkerDAO
 from TrifleSklad.declared import StorageType
 from TrifleSklad.models import Storage
+from TrifleSklad.movement.list_mixin import SCROLL_TOP_SCRIPT
+from TrifleSklad.services.catalog_dto import ClientRow
 from TrifleSklad.services.errors import ServiceError
+from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
-from TrifleSklad.states.list_filter_mixin import SearchFilterMixin
+from TrifleSklad.states.catalog_inspector_mixin import (
+    CatalogInspectorMixin,
+    measure_catalog_table_event,
+)
+from TrifleSklad.states.storage_inspector_mixin import StorageInspectorMixin
 
-# Клієнти під капотом лишаються тими самими Storage з type == CLIENT
-# (TS-56) — окремий розділ каталогу для користувача, той самий шар даних
-# і той самий аудит (`table_name == "storage"`), що й «Об'єкти підприємства».
 
+class ListClientState(StorageInspectorMixin, CatalogInspectorMixin, AppState):
+    HISTORY_TABLE = "storage"
+    HISTORY_ACTION = Action.CLIENT_HISTORY
+    HISTORY_DETAIL_ACTION = Action.CLIENT_HISTORY_DETAIL
+    DEFAULT_SORT_SPECS = [("title", "asc")]
+    DEFAULT_DRAWER_TAB = "devices"
 
-class ListClientState(SearchFilterMixin, AppState):
-    items: Optional[Sequence[Storage]] = None
     in_progress: bool = True
-
-    filter_title: str = ""
-    filter_address: str = ""
-
-    @rx.var
-    def filtered_items(self) -> List[Storage]:
-        if self.items is None:
-            return []
-        title = self.filter_title.strip().lower()
-        address = self.filter_address.strip().lower()
-        result = []
-        for s in self.items:
-            if title and title not in (s.title or "").lower():
-                continue
-            if address and address not in (s.address or "").lower():
-                continue
-            result.append(s)
-        return result
+    items: List[ClientRow] = []
+    search_str: str = ""
+    chip_filter: str = "all"
+    selected_item: Optional[ClientRow] = None
 
     @rx.var
     def has_items(self) -> bool:
-        return len(self.filtered_items) > 0
+        return len(self.items) > 0
 
     @rx.var
     def has_active_filters(self) -> bool:
-        return bool(self.filter_title.strip() or self.filter_address.strip())
+        return bool(self.search_str.strip()) or self.chip_filter != "all"
+
+    @rx.var
+    def can_view_products(self) -> bool:
+        return Action.PRODUCTS_VIEW in self.user_actions
+
+    @rx.var
+    def can_view_units_report(self) -> bool:
+        return Action.REPORTS_UNITS in self.user_actions
+
+    @rx.var
+    def can_view_client_issues(self) -> bool:
+        return Action.CLIENT_ISSUES_VIEW in self.user_actions
+
+    @rx.var
+    def drawer_title(self) -> str:
+        return self.selected_item.title if self.selected_item is not None else ""
+
+    @rx.var
+    def drawer_subtitle(self) -> str:
+        if self.selected_item is None:
+            return ""
+        contract = (
+            f"Договір: {self.selected_item.contract_number}"
+            if self.selected_item.contract_number != "—"
+            else "Без договору"
+        )
+        addr = self.selected_item.address or "Адресу не вказано"
+        return f"{contract} • {addr}"
+
+    @rx.var
+    def drawer_address(self) -> str:
+        return (self.selected_item.address or "—") if self.selected_item is not None else "—"
+
+    @rx.var
+    def drawer_contract(self) -> str:
+        return self.selected_item.contract_number if self.selected_item is not None else "—"
+
+    @rx.var
+    def drawer_responsible(self) -> str:
+        return self.selected_item.responsible_fio if self.selected_item is not None else "—"
+
+    @rx.var
+    def drawer_description(self) -> str:
+        return (self.selected_item.description or "—") if self.selected_item is not None else "—"
+
+    @rx.var
+    def drawer_is_default(self) -> bool:
+        return bool(self.selected_item.is_default) if self.selected_item is not None else False
+
+    def _reload_list(self) -> None:
+        self.total_count, self._all_pages, self.items = StorageService().get_client_page(
+            search_str=self.search_str,
+            chip_filter=self.chip_filter,
+            sort_specs=self.sort_specs,
+            page=self._current_page,
+            limit=self._limit_items,
+        )
+        if self._current_page > self._all_pages:
+            self._current_page = self._all_pages
+
+    def _reset_drawer_payload(self) -> None:
+        self._reset_storage_inspector()
+        self.history_entries = []
+        self.history_has_more = False
+
+    def _load_drawer_tab(self, tab: str) -> None:
+        if tab == "devices":
+            self._load_storage_balance(
+                self.selected_id,
+                is_client=True,
+                reset=True,
+                limit=self.DRAWER_UNITS_LIMIT,
+            )
+        elif tab == "summary":
+            self._load_storage_summary(self.selected_id)
+        elif tab == "issues":
+            self._load_storage_movements_list(
+                self.selected_id, only_client_issues=True, limit=20
+            )
+        elif tab == "history":
+            self._load_history(self.selected_id)
+
+    def _check_can_delete(self, item_id: int) -> Tuple[bool, str]:
+        return StorageService().can_delete(item_id)
+
+    def _execute_delete(self, item_id: int) -> bool:
+        actor = self.user.login if self.user is not None else ""
+        return StorageService().delete_one(item_id, actor)
+
+    async def _after_delete_refresh(self) -> None:
+        from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+        sidebar = await self.get_state(CatalogSidebarState)
+        sidebar.refresh_sidebar()
 
     @rx.event
     def on_load(self):
@@ -56,29 +144,148 @@ class ListClientState(SearchFilterMixin, AppState):
             return
         try:
             self.in_progress = True
-            self.filter_title = ""
-            self.filter_address = ""
-            self.is_filter_open = False
-            self.items = StorageService().get_list_items(type_in=[StorageType.CLIENT])
+            self._limit_items = self._resolve_initial_limit(
+                SettingsService.get_int("default_page_size")
+            )
+            is_returning = self._consume_return_flag()
+            if not is_returning:
+                self._initialized = True
+                self.sort_specs = [("title", "asc")]
+                self.search_str = ""
+                self.chip_filter = "all"
+                self._current_page = 1
+                self.is_drawer_open = False
+                self.selected_id = 0
+                self.selected_item = None
+                self._loaded_drawer_tabs = []
+                self._reset_drawer_payload()
+
+            self._reload_list()
+
+            if is_returning and self.is_drawer_open and self.selected_id > 0:
+                matched = next((r for r in self.items if r.id == self.selected_id), None)
+                if matched is not None:
+                    self.selected_item = matched
+                self._loaded_drawer_tabs = []
+                self._load_drawer_tab(self.active_drawer_tab)
+                self._loaded_drawer_tabs = [self.active_drawer_tab]
+
             self.in_progress = False
+            yield measure_catalog_table_event(ListClientState.apply_viewport_page_size)
         except Exception:
+            self.in_progress = False
             yield rx.toast.error("Під час виконання запиту сталася помилка. Спробуйте знову.")
 
     @rx.event
-    def set_filter_title(self, value: str):
-        self.filter_title = value
+    def set_search_str(self, value: str):
+        self.search_str = value
+        self._current_page = 1
+        self._reload_list()
 
     @rx.event
-    def set_filter_address(self, value: str):
-        self.filter_address = value
+    def set_chip_filter(self, chip: str):
+        self.chip_filter = chip
+        self._current_page = 1
+        self._reload_list()
+
+    @rx.event
+    def reset_all_filters(self):
+        self.search_str = ""
+        self.chip_filter = "all"
+        self.sort_specs = [("title", "asc")]
+        self._current_page = 1
+        self._reload_list()
+        return rx.call_script(SCROLL_TOP_SCRIPT)
+
+    @rx.event
+    def open_row_drawer(self, item_id: int):
+        row = next((r for r in self.items if r.id == item_id), None)
+        if row is not None:
+            self.selected_item = row
+        self._open_drawer_for(item_id, self.DEFAULT_DRAWER_TAB)
+
+    @rx.event
+    def set_insp_balance_mode(self, value: str | list[str]):
+        mode = value[0] if isinstance(value, list) else value
+        if mode not in ("positions", "units") or mode == self.insp_balance_mode:
+            return
+        self.insp_balance_mode = mode
+        self._load_storage_balance(
+            self.selected_id,
+            is_client=True,
+            reset=True,
+            limit=self.DRAWER_UNITS_LIMIT,
+        )
+
+    @rx.event
+    def set_insp_units_search(self, value: str):
+        self.insp_units_search = value
+        self._load_storage_balance(
+            self.selected_id,
+            is_client=True,
+            reset=True,
+            limit=self.DRAWER_UNITS_LIMIT,
+        )
+
+    @rx.event
+    def load_more_insp_units(self):
+        if self.insp_balance_has_more:
+            self._load_storage_balance(
+                self.selected_id,
+                is_client=True,
+                reset=False,
+                limit=self.DRAWER_UNITS_LIMIT,
+            )
+
+    @rx.event
+    def open_product_row(self, catalog_id: int):
+        if not self.has_permission(Action.PRODUCTS_VIEW) or catalog_id <= 0:
+            return
+        self._keep_drawer_on_return = True
+        return rx.redirect(f"{routes.CATALOG_PRODUCTS_VIEW_ID}{catalog_id}")
+
+    @rx.event
+    def open_unit_row(self, unit_id: int, catalog_id: int):
+        if self.has_permission(Action.REPORTS_UNITS) and unit_id > 0:
+            self._keep_drawer_on_return = True
+            return rx.redirect(f"{routes.REPORTS_UNITS_VIEW_ID}{unit_id}")
+        if self.has_permission(Action.PRODUCTS_VIEW) and catalog_id > 0:
+            self._keep_drawer_on_return = True
+            return rx.redirect(f"{routes.CATALOG_PRODUCTS_VIEW_ID}{catalog_id}")
+
+    @rx.event
+    def open_movement_row(self, url: str):
+        if not url:
+            return
+        self._keep_drawer_on_return = True
+        return rx.redirect(url)
+
+    @rx.event
+    def open_view_360(self, item_id: int):
+        self._keep_drawer_on_return = True
+        return rx.redirect(f"{routes.CATALOG_CLIENTS_VIEW_ID}{item_id}")
+
+    @rx.event
+    def open_edit_form(self, item_id: int):
+        self._keep_drawer_on_return = True
+        return rx.redirect(f"{routes.CATALOG_CLIENTS_EDIT_ID}{item_id}")
+
+    @rx.event
+    def request_delete_selected(self):
+        if not self.has_permission(Action.CLIENT_DELETE):
+            return rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
+        if self.selected_item is None:
+            return
+        self._prepare_delete_dialog(self.selected_item.id, self.selected_item.title)
 
     @rx.event
     def on_click_add(self):
+        self._keep_drawer_on_return = True
         return rx.redirect(routes.CATALOG_CLIENTS_ADD)
 
 
 class AddClientState(AppState):
-    item: Storage = Storage()
+    item: Storage = Storage(type=StorageType.CLIENT, title="")
     in_process: bool = False
     list_workers: List[Tuple[str, str]] = []
 
@@ -88,7 +295,7 @@ class AddClientState(AppState):
         if guard is not None:
             yield guard
             return
-        self.item = Storage(type=StorageType.CLIENT)
+        self.item = Storage(type=StorageType.CLIENT, title="")
         self.list_workers = [(str(w.id), w.fio) for w in WorkerDAO.get_all()]
 
     @rx.var
@@ -121,18 +328,18 @@ class AddClientState(AppState):
 
     @rx.event
     def set_address(self, value: str):
-        self.item.address = value if value != "" else None
+        self.item.address = value if value != "" else ""
 
     @rx.event
     def set_id_responsible(self, value: str):
-        self.item.id_responsible = int(value) if value.isdigit() else None
+        self.item.id_responsible = int(value) if value.isdigit() else 0
 
     @rx.event
     def set_is_default(self, value: bool):
         self.item.is_default = value
 
     @rx.event
-    def on_save(self):
+    async def on_save(self):
         if not self.has_permission(Action.CLIENT_CREATE):
             yield rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
             return
@@ -144,7 +351,12 @@ class AddClientState(AppState):
             yield rx.toast.warning("Відповідальний вказаний некоректно!")
             return
         try:
-            self.item = StorageService().add_one(self.item, self.user.login)
+            actor = self.user.login if self.user is not None else ""
+            self.item = StorageService().add_one(self.item, actor)
+            from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+            sidebar = await self.get_state(CatalogSidebarState)
+            sidebar.refresh_sidebar()
             yield rx.toast.success("Клієнта успішно додано!")
             yield rx.redirect(routes.CATALOG_CLIENTS_VIEW_ID + str(self.item.id), replace=True)
         except ServiceError as e:
@@ -154,7 +366,7 @@ class AddClientState(AppState):
 
 
 class EditClientState(AppState):
-    item: Storage = Storage()
+    item: Storage = Storage(type=StorageType.CLIENT, title="")
     in_process: bool = False
     list_workers: List[Tuple[str, str]] = []
 
@@ -210,18 +422,18 @@ class EditClientState(AppState):
 
     @rx.event
     def set_address(self, value: str):
-        self.item.address = value if value != "" else None
+        self.item.address = value if value != "" else ""
 
     @rx.event
     def set_id_responsible(self, value: str):
-        self.item.id_responsible = int(value) if value.isdigit() else None
+        self.item.id_responsible = int(value) if value.isdigit() else 0
 
     @rx.event
     def set_is_default(self, value: bool):
         self.item.is_default = value
 
     @rx.event
-    def on_save(self):
+    async def on_save(self):
         if not self.has_permission(Action.CLIENT_EDIT):
             yield rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
             return
@@ -233,7 +445,12 @@ class EditClientState(AppState):
             yield rx.toast.warning("Відповідальний вказаний некоректно!")
             return
         try:
-            self.item = StorageService().edit_one(self.item, self.user.login)
+            actor = self.user.login if self.user is not None else ""
+            self.item = StorageService().edit_one(self.item, actor)
+            from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+            sidebar = await self.get_state(CatalogSidebarState)
+            sidebar.refresh_sidebar()
             yield rx.toast.success("Клієнта успішно змінено!")
             yield rx.redirect(routes.CATALOG_CLIENTS_VIEW_ID + str(self.item.id), replace=True)
         except ServiceError as e:
@@ -242,7 +459,7 @@ class EditClientState(AppState):
             yield rx.toast.error("Під час виконання запиту трапилась помилка. Спробуйте ще раз.")
 
 
-class ViewClientState(AuditHistoryMixin, AppState):
+class ViewClientState(StorageInspectorMixin, AuditHistoryMixin, AppState):
     HISTORY_TABLE = "storage"
     HISTORY_ACTION = Action.CLIENT_HISTORY
     HISTORY_DETAIL_ACTION = Action.CLIENT_HISTORY_DETAIL
@@ -250,25 +467,55 @@ class ViewClientState(AuditHistoryMixin, AppState):
     item: Optional[Storage] = None
     in_process: bool = True
 
+    active_tab: str = "devices"
+    _loaded_tabs: List[str] = []
+
+    delete_dialog_open: bool = False
+    delete_allowed: bool = False
+    delete_blocked_reason: str = ""
+
     @rx.var
     def title(self) -> str:
         return self.item.title if self.item is not None and self.item.title is not None else ""
 
     @rx.var
     def description(self) -> str:
-        return self.item.description if self.item is not None and self.item.description is not None else ""
+        return (self.item.description or "—") if self.item is not None else "—"
 
     @rx.var
     def address(self) -> str:
-        return self.item.address if self.item is not None and self.item.address is not None else ""
+        return (self.item.address or "—") if self.item is not None else "—"
 
     @rx.var
     def responsible(self) -> str:
-        return self.item.responsible.fio if self.item is not None and self.item.responsible is not None else ""
+        return self.item.responsible.fio if self.item is not None and self.item.responsible is not None else "—"
 
     @rx.var
     def is_default(self) -> bool:
         return bool(self.item.is_default) if self.item is not None else False
+
+    @rx.var
+    def can_view_products(self) -> bool:
+        return Action.PRODUCTS_VIEW in self.user_actions
+
+    @rx.var
+    def can_view_units_report(self) -> bool:
+        return Action.REPORTS_UNITS in self.user_actions
+
+    @rx.var
+    def can_view_client_issues(self) -> bool:
+        return Action.CLIENT_ISSUES_VIEW in self.user_actions
+
+    def _ensure_tab_loaded(self, tab: str) -> None:
+        if self.item is None or tab in self._loaded_tabs:
+            return
+        if tab == "devices":
+            self._load_storage_balance(self.item.id, is_client=True, reset=True, limit=50)
+        elif tab == "issues":
+            self._load_storage_movements_list(self.item.id, only_client_issues=True, limit=30)
+        elif tab == "history":
+            self._load_history(self.item.id)
+        self._loaded_tabs = self._loaded_tabs + [tab]
 
     @rx.event
     def on_load(self, id: str = ""):
@@ -280,15 +527,71 @@ class ViewClientState(AuditHistoryMixin, AppState):
         try:
             self.in_process = True
             self.item = StorageService().get_by_id(int(id))
-            self.in_process = False
             if self.item is None or self.item.type != StorageType.CLIENT:
+                self.in_process = False
                 yield rx.redirect(routes.CATALOG_CLIENTS)
                 yield rx.toast.error("Запис не було знайдено")
                 return
-            self._load_history(self.item.id)
+
+            self.active_tab = "devices"
+            self._loaded_tabs = []
+            self._reset_storage_inspector()
+            self.history_entries = []
+            self.history_has_more = False
+
+            self._load_storage_summary(self.item.id)
+            self._ensure_tab_loaded("devices")
+            self.in_process = False
         except Exception:
             self.in_process = False
             yield rx.toast.error("Під час виконання запиту сталася помилка. Спробуйте знову.")
+
+    @rx.event
+    def set_active_tab(self, tab: str):
+        if not tab:
+            return
+        self.active_tab = tab
+        self._ensure_tab_loaded(tab)
+
+    @rx.event
+    def set_insp_balance_mode(self, value: str | list[str]):
+        if self.item is None:
+            return
+        mode = value[0] if isinstance(value, list) else value
+        if mode not in ("positions", "units") or mode == self.insp_balance_mode:
+            return
+        self.insp_balance_mode = mode
+        self._load_storage_balance(self.item.id, is_client=True, reset=True, limit=50)
+
+    @rx.event
+    def set_insp_units_search(self, value: str):
+        if self.item is None:
+            return
+        self.insp_units_search = value
+        self._load_storage_balance(self.item.id, is_client=True, reset=True, limit=50)
+
+    @rx.event
+    def load_more_insp_units(self):
+        if self.item is not None and self.insp_balance_has_more:
+            self._load_storage_balance(self.item.id, is_client=True, reset=False, limit=50)
+
+    @rx.event
+    def open_product_row(self, catalog_id: int):
+        if not self.has_permission(Action.PRODUCTS_VIEW) or catalog_id <= 0:
+            return
+        return rx.redirect(f"{routes.CATALOG_PRODUCTS_VIEW_ID}{catalog_id}")
+
+    @rx.event
+    def open_unit_row(self, unit_id: int, catalog_id: int):
+        if self.has_permission(Action.REPORTS_UNITS) and unit_id > 0:
+            return rx.redirect(f"{routes.REPORTS_UNITS_VIEW_ID}{unit_id}")
+        if self.has_permission(Action.PRODUCTS_VIEW) and catalog_id > 0:
+            return rx.redirect(f"{routes.CATALOG_PRODUCTS_VIEW_ID}{catalog_id}")
+
+    @rx.event
+    def open_movement_row(self, url: str):
+        if url:
+            return rx.redirect(url)
 
     @rx.event
     def on_click_edit(self):
@@ -297,18 +600,46 @@ class ViewClientState(AuditHistoryMixin, AppState):
         return rx.redirect(routes.CATALOG_CLIENTS_EDIT_ID + str(self.item.id))
 
     @rx.event
-    def on_click_delete(self):
+    def open_delete_dialog(self):
+        if not self.has_permission(Action.CLIENT_DELETE):
+            return rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
+        if self.item is None:
+            return
+        allowed, reason = StorageService().can_delete(self.item.id)
+        self.delete_allowed = allowed
+        self.delete_blocked_reason = reason
+        self.delete_dialog_open = True
+
+    @rx.event
+    def set_delete_dialog_open(self, value: bool):
+        self.delete_dialog_open = value
+
+    @rx.event
+    async def on_click_delete(self):
         if not self.has_permission(Action.CLIENT_DELETE):
             yield rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
             return
         if self.item is None:
             return
+        actor = self.user.login if self.user is not None else ""
         try:
-            if StorageService().delete_one(self.item.id, self.user.login):
-                yield rx.toast.success("Клієнта видалено!")
-                yield ListClientState.on_load()
-                yield rx.redirect(routes.CATALOG_CLIENTS)
-            else:
-                yield rx.toast.error("Помилка! Клієнта не знайдено.")
+            ok = StorageService().delete_one(self.item.id, actor)
         except ServiceError as e:
             yield rx.toast.warning(str(e))
+            return
+        except Exception:
+            yield rx.toast.error("Під час видалення сталася помилка.")
+            return
+
+        if ok:
+            self.delete_dialog_open = False
+            from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+            sidebar = await self.get_state(CatalogSidebarState)
+            sidebar.refresh_sidebar()
+            list_state = await self.get_state(ListClientState)
+            list_state._reload_list()
+            yield rx.toast.success("Клієнта видалено!")
+            yield rx.redirect(routes.CATALOG_CLIENTS)
+        else:
+            yield rx.toast.error("Помилка! Клієнта не знайдено.")

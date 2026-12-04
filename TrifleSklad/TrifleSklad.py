@@ -5,6 +5,8 @@ import reflex as rx
 from rxconfig import config
 from TrifleSklad import frontend, routes, state
 from TrifleSklad.views.templates.app_shell import app_shell_wrap, content_area_wrap, overlay_wrap
+from TrifleSklad.states.catalog_hub import CatalogHubState
+from TrifleSklad.views import catalog_hub as catalog_hub_views
 from TrifleSklad.states.payment_type import (
     AddPaymentTypeState,
     EditPaymentTypeState,
@@ -193,7 +195,7 @@ app.add_page(
 
 # Заглушки коренів розділів — щоб клік по пункту навбару не впирався у 404.
 app.add_page(frontend.admin_page, route=routes.ADMIN)
-app.add_page(frontend.catalog_page, route=routes.CATALOG)
+app.add_page(catalog_hub_views.page, route=routes.CATALOG, on_load=CatalogHubState.on_load)
 app.add_page(frontend.movement_page, route=routes.MOVEMENT)
 app.add_page(frontend.reports_page, route=routes.REPORTS)
 

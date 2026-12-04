@@ -1,9 +1,9 @@
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from sqlalchemy.orm import joinedload, selectinload
-from sqlmodel import Session, select
+from sqlalchemy.orm import joinedload
+from sqlmodel import Session, func, select
 
-from TrifleSklad.models import ProductCategory
+from TrifleSklad.models import ProductCatalog, ProductCategory
 
 
 class ProductCategoryDao:
@@ -39,13 +39,37 @@ class ProductCategoryDao:
         return session.exec(statement).first() is not None
 
     @staticmethod
-    def has_children(category_id: int, session: Session) -> bool:
+    def count_children(category_id: int, session: Session) -> int:
         statement = (
-            select(ProductCategory.id)
+            select(func.count(ProductCategory.id))
             .where(ProductCategory.id_parent == category_id)
             .where(ProductCategory.is_deleted == False)
         )
-        return session.exec(statement).first() is not None
+        return int(session.exec(statement).one() or 0)
+
+    @staticmethod
+    def count_direct_products(category_id: int, session: Session) -> int:
+        statement = (
+            select(func.count(ProductCatalog.id))
+            .where(ProductCatalog.id_category == category_id)
+            .where(ProductCatalog.is_deleted == False)
+        )
+        return int(session.exec(statement).one() or 0)
+
+    @staticmethod
+    def get_direct_product_counts(session: Session) -> Dict[int, int]:
+        """Кількість живих позицій каталогу безпосередньо в кожній категорії."""
+        rows = session.exec(
+            select(ProductCatalog.id_category, func.count(ProductCatalog.id))
+            .where(ProductCatalog.is_deleted == False)
+            .where(ProductCatalog.id_category.is_not(None))
+            .group_by(ProductCatalog.id_category)
+        ).all()
+        return {int(cat_id): int(cnt) for cat_id, cnt in rows if cat_id is not None}
+
+    @staticmethod
+    def has_children(category_id: int, session: Session) -> bool:
+        return ProductCategoryDao.count_children(category_id, session) > 0
 
     @staticmethod
     def get_children(category_id: int, session: Session) -> Sequence[ProductCategory]:

@@ -35,6 +35,5 @@ def _section_page(url: str):
 
 
 admin_page = _section_page(routes.ADMIN)
-catalog_page = _section_page(routes.CATALOG)
 movement_page = _section_page(routes.MOVEMENT)
 reports_page = _section_page(routes.REPORTS)
