@@ -89,6 +89,11 @@ MOVEMENT_ADMISSIONS_VIEW_ID = "/movement/admissions/view/"
 MOVEMENT_ADMISSIONS_EDIT_ID = "/movement/admissions/edit/"
 MOVEMENT_ADMISSIONS_ADD = "/movement/admissions/add/"
 
+MOVEMENT_POSTINGS = "/movement/postings/"
+MOVEMENT_POSTINGS_VIEW_ID = "/movement/postings/view/"
+MOVEMENT_POSTINGS_EDIT_ID = "/movement/postings/edit/"
+MOVEMENT_POSTINGS_ADD = "/movement/postings/add/"
+
 MOVEMENT_WRITE_OFFS = "/movement/write_offs/"
 MOVEMENT_WRITE_OFFS_VIEW_ID = "/movement/write_offs/view/"
 MOVEMENT_WRITE_OFFS_EDIT_ID = "/movement/write_offs/edit/"
@@ -145,6 +150,7 @@ from TrifleSklad.declared import MovementsType  # noqa: E402
 
 _MOVEMENT_VIEW_ROUTES = {
     MovementsType.ADMISSION: MOVEMENT_ADMISSIONS_VIEW_ID,
+    MovementsType.POSTING: MOVEMENT_POSTINGS_VIEW_ID,
     MovementsType.WRITE_OFF: MOVEMENT_WRITE_OFFS_VIEW_ID,
     MovementsType.MOVEMENT: MOVEMENT_MOVEMENTS_VIEW_ID,
     MovementsType.ISSUE: MOVEMENT_ISSUES_VIEW_ID,

@@ -110,6 +110,7 @@ def _apply_sale_return(session: Session, movement: Movement, units: Sequence[Pro
 
 _EFFECTS: Dict[int, MovementEffect] = {
     MovementsType.ADMISSION: MovementEffect(_revert_noop, _apply_relocate, SOURCE_NONE),
+    MovementsType.POSTING: MovementEffect(_revert_noop, _apply_relocate, SOURCE_NONE),
     MovementsType.WRITE_OFF: MovementEffect(_revert_restore, _apply_soft_delete, SOURCE_STORAGE_OWNER),
     MovementsType.MOVEMENT: MovementEffect(
         _revert_to_source, _apply_relocate, SOURCE_STORAGE_OWNER

@@ -3,7 +3,7 @@ from typing import Dict, Optional, Sequence
 from sqlmodel import Session, func, select, update
 
 from TrifleSklad.declared import MovementsStatus
-from TrifleSklad.models import Admission, Movement, PaymentType
+from TrifleSklad.models import Admission, Movement, PaymentType, Posting
 
 
 class PaymentTypeDao:
@@ -66,6 +66,18 @@ class PaymentTypeDao:
                 select(func.count(Admission.id))
                 .join(Movement, Movement.id == Admission.id)
                 .where(Admission.id_payment_type == payment_type_id)
+                .where(Movement.status != MovementsStatus.CANCELED)
+            ).one()
+            or 0
+        )
+
+    @staticmethod
+    def count_active_postings(session: Session, payment_type_id: int) -> int:
+        return int(
+            session.exec(
+                select(func.count(Posting.id))
+                .join(Movement, Movement.id == Posting.id)
+                .where(Posting.id_payment_type == payment_type_id)
                 .where(Movement.status != MovementsStatus.CANCELED)
             ).one()
             or 0

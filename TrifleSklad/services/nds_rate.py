@@ -63,6 +63,9 @@ class NdsRateService:
         adm_cnt = NdsRateDao.count_active_admissions(session, nds_rate_id)
         if adm_cnt > 0:
             reasons.append(f"використовується у нескасованих постачаннях — {adm_cnt}")
+        post_cnt = NdsRateDao.count_active_postings(session, nds_rate_id)
+        if post_cnt > 0:
+            reasons.append(f"використовується у нескасованих оприбуткуваннях — {post_cnt}")
         return format_reasons_message("Неможливо видалити ставку ПДВ", reasons)
 
     def can_delete(self, nds_rate_id: int) -> Tuple[bool, str]:

@@ -416,6 +416,32 @@ class Admission(rx.Model, table=True):
     nds_rate: Optional[NDSRate] = Relationship()
 
 
+class Posting(rx.Model, table=True):
+    """Оприбуткування ТМЦ поза постачанням (TS-55): структура як у Admission,
+    але `id_supplier` та `id_payment_type` необов'язкові."""
+
+    __tablename__ = "postings"
+    __table_args__ = (
+        Index("ix_postings_supplier", "id_supplier"),
+        Index("ix_postings_payment_type", "id_payment_type"),
+        Index("ix_postings_nds_rate", "id_nds_rate"),
+    )
+
+    id: int = Field(primary_key=True, foreign_key="movements.id", default=None)
+    id_payment_type: Optional[int] = Field(default=None, nullable=True, foreign_key="payment_types.id")
+    id_supplier: Optional[int] = Field(default=None, nullable=True, foreign_key="suppliers.id")
+    flag_nds: bool = Field(default=False, nullable=False)
+    id_nds_rate: Optional[int] = Field(default=None, foreign_key="nds_rates.id", nullable=True)
+    dollar_rate: float = Field(default=0.0, nullable=False)
+    invoice_number: Optional[str] = Field(default=None, sa_column=Column("invoice_number", Text, nullable=True))
+
+    # Relationship
+    supplier: Optional[Supplier] = Relationship()
+    movement: Optional[Movement] = Relationship()
+    payment_type: Optional[PaymentType] = Relationship()
+    nds_rate: Optional[NDSRate] = Relationship()
+
+
 class Issue(rx.Model, table=True):
     __tablename__ = "issues"
 

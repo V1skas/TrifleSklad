@@ -12,6 +12,9 @@ from TrifleSklad.audit.actions.movement import (
     IssueCreated,
     IssueDeleted,
     IssueUpdated,
+    PostingCreated,
+    PostingDeleted,
+    PostingUpdated,
     ReturnCreated,
     ReturnDeleted,
     ReturnUpdated,
@@ -66,6 +69,7 @@ _register(WriteOffCreated, WriteOffUpdated, WriteOffDeleted)
 _register(TransferCreated, TransferUpdated, TransferDeleted)
 _register(ReturnCreated, ReturnUpdated, ReturnDeleted)
 _register(AdmissionCreated, AdmissionUpdated, AdmissionDeleted)
+_register(PostingCreated, PostingUpdated, PostingDeleted)
 _register(IssueCreated, IssueUpdated, IssueDeleted)
 _register(ClientIssueCreated, ClientIssueUpdated, ClientIssueDeleted)
 _register(SaleCreated, SaleUpdated, SaleDeleted)

@@ -57,6 +57,7 @@ MAIN: List[MenuItem] = [
     # разом; механіка згортання — та сама, що й для розділів верхнього рівня.
     MenuItem("Рух ТМЦ", "arrow-left-right", routes.MOVEMENT, children=[
         MenuItem("Постачання", "package-plus", routes.MOVEMENT_ADMISSIONS, required_action=Actions.ADMISSIONS_LIST),
+        MenuItem("Оприбуткування", "package-check", routes.MOVEMENT_POSTINGS, required_action=Actions.POSTINGS_LIST),
         MenuItem("Списання", "package-minus", routes.MOVEMENT_WRITE_OFFS, required_action=Actions.WRITE_OFFS_LIST),
         MenuItem("Переміщення", "move", routes.MOVEMENT_MOVEMENTS, required_action=Actions.MOVEMENTS_LIST),
         MenuItem("Видача", "log-out", children=[

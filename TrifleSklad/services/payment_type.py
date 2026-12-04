@@ -60,6 +60,9 @@ class PaymentTypeService:
         adm_cnt = PaymentTypeDao.count_active_admissions(session, payment_type_id)
         if adm_cnt > 0:
             reasons.append(f"використовується у нескасованих постачаннях — {adm_cnt}")
+        post_cnt = PaymentTypeDao.count_active_postings(session, payment_type_id)
+        if post_cnt > 0:
+            reasons.append(f"використовується у нескасованих оприбуткуваннях — {post_cnt}")
         return format_reasons_message("Неможливо видалити тип оплати", reasons)
 
     def can_delete(self, payment_type_id: int) -> Tuple[bool, str]:

@@ -187,7 +187,7 @@ PAYMENT_TYPE_NAMES = ["Готівка", "Безготівковий розрах
 NDS_RATE_DEFS = [("Без ПДВ", 0.0), ("ПДВ 7%", 7.0), ("ПДВ 14%", 14.0), ("ПДВ 20%", 20.0)]
 
 ROLE_DEFS: List[Tuple[str, str, List[str]]] = [
-    ("Комірник", "Робота зі складом і рухом ТМЦ", ["admissions", "write_offs", "movements", "products", "categories"]),
+    ("Комірник", "Робота зі складом і рухом ТМЦ", ["admissions", "postings", "write_offs", "movements", "products", "categories"]),
     ("Бухгалтер", "Довідники та звітність", ["payment_types", "nds_rates", "suppliers", "reports"]),
     ("Менеджер продажів", "Продажі та заявки", ["sales", "sale_returns", "requests", "owners"]),
     ("Оператор видачі", "Видача ТМЦ", ["issues", "client_issues", "returns", "workers"]),
@@ -210,7 +210,7 @@ TABLES_IN_DELETE_ORDER = [
     "movements_products",
     "requests_products",
     "requests_products_catalog",
-    "sale_returns", "client_issues", "issues", "sales", "admissions",
+    "sale_returns", "client_issues", "issues", "sales", "postings", "admissions",
     "movements_products_catalog",
     "movements",
     "requests",

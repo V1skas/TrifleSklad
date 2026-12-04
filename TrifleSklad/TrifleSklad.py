@@ -152,6 +152,13 @@ from TrifleSklad.states.admission import (
     ViewAdmissionState,
 )
 from TrifleSklad.views import admission as admission_views
+from TrifleSklad.states.posting import (
+    AddPostingState,
+    EditPostingState,
+    ListPostingState,
+    ViewPostingState,
+)
+from TrifleSklad.views import posting as posting_views
 from TrifleSklad.states.stock_report import StockReportState
 from TrifleSklad.views import stock_report as stock_report_views
 from TrifleSklad.states.stock_by_date_report import StockByDateReportState
@@ -304,6 +311,11 @@ app.add_page(admission_views.list_page, route=routes.MOVEMENT_ADMISSIONS, on_loa
 app.add_page(admission_views.add_page, route=routes.MOVEMENT_ADMISSIONS_ADD, on_load=AddAdmissionState.on_load)
 app.add_page(admission_views.edit_page, route=routes.MOVEMENT_ADMISSIONS_EDIT_ID + "[id]", on_load=EditAdmissionState.on_load)
 app.add_page(admission_views.view_page, route=routes.MOVEMENT_ADMISSIONS_VIEW_ID + "[id]", on_load=ViewAdmissionState.on_load)
+
+app.add_page(posting_views.list_page, route=routes.MOVEMENT_POSTINGS, on_load=ListPostingState.on_load)
+app.add_page(posting_views.add_page, route=routes.MOVEMENT_POSTINGS_ADD, on_load=AddPostingState.on_load)
+app.add_page(posting_views.edit_page, route=routes.MOVEMENT_POSTINGS_EDIT_ID + "[id]", on_load=EditPostingState.on_load)
+app.add_page(posting_views.view_page, route=routes.MOVEMENT_POSTINGS_VIEW_ID + "[id]", on_load=ViewPostingState.on_load)
 
 app.add_page(stock_report_views.page, route=routes.REPORTS_STOCK, on_load=StockReportState.on_load)
 app.add_page(stock_by_date_report_views.page, route=routes.REPORTS_STOCK_BY_DATE, on_load=StockByDateReportState.on_load)

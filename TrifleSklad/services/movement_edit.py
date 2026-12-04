@@ -26,6 +26,7 @@ from TrifleSklad.models import (
     ClientIssue,
     Issue,
     Movement,
+    Posting,
     Product,
     ProductCatalog,
     Sale,
@@ -44,6 +45,7 @@ from TrifleSklad.utils.clock import now_local
 # Право «повне редагування» на кожен тип руху.
 FULL_EDIT_ACTION: Dict[int, Action] = {
     MovementsType.ADMISSION: Action.ADMISSIONS_EDIT_FULL,
+    MovementsType.POSTING: Action.POSTINGS_EDIT_FULL,
     MovementsType.WRITE_OFF: Action.WRITE_OFFS_EDIT_FULL,
     MovementsType.MOVEMENT: Action.MOVEMENTS_EDIT_FULL,
     MovementsType.ISSUE: Action.ISSUES_EDIT_FULL,
@@ -57,6 +59,7 @@ FULL_EDIT_ACTION: Dict[int, Action] = {
 # живуть однією строкою `movements`.
 CHILD_MODEL: Dict[int, Any] = {
     MovementsType.ADMISSION: Admission,
+    MovementsType.POSTING: Posting,
     MovementsType.ISSUE: Issue,
     MovementsType.SALE: Sale,
     MovementsType.SALE_RETURN: SaleReturn,

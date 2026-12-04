@@ -85,6 +85,24 @@ AdmissionCreated, AdmissionUpdated, AdmissionDeleted = _movement_action_group(
     },
 )
 
+PostingCreated, PostingUpdated, PostingDeleted = _movement_action_group(
+    "Posting",
+    "postings",
+    extra_labels={
+        "id_payment_type": "Тип оплати",
+        "id_supplier": "Постачальник",
+        "flag_nds": "Ціна вказана з ПДВ",
+        "id_nds_rate": "Ставка ПДВ",
+        "dollar_rate": "Курс долара",
+        "invoice_number": "Номер накладної",
+    },
+    extra_resolvers={
+        "id_payment_type": payment_type_title,
+        "id_supplier": supplier_title,
+        "id_nds_rate": nds_rate_title,
+    },
+)
+
 IssueCreated, IssueUpdated, IssueDeleted = _movement_action_group(
     "Issue",
     "issues",
@@ -123,6 +141,7 @@ SaleReturnCreated, SaleReturnUpdated, SaleReturnDeleted = _movement_action_group
 # без власної дочірньої таблиці) і для MovementDAO.add_one/edit_one самих.
 _MOVEMENT_TYPE_ACTIONS = {
     MovementsType.ADMISSION: (AdmissionCreated, AdmissionUpdated, AdmissionDeleted),
+    MovementsType.POSTING: (PostingCreated, PostingUpdated, PostingDeleted),
     MovementsType.WRITE_OFF: (WriteOffCreated, WriteOffUpdated, WriteOffDeleted),
     MovementsType.MOVEMENT: (TransferCreated, TransferUpdated, TransferDeleted),
     MovementsType.ISSUE: (IssueCreated, IssueUpdated, IssueDeleted),

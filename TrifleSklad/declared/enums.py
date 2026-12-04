@@ -13,9 +13,11 @@ class MovementsType:
     RETURN = 6
     SALE_RETURN = 7
     CLIENT_ISSUE = 8
+    POSTING = 9
 
 movements_type_list: Dict[int, str] = {
     MovementsType.ADMISSION: "Постачання",
+    MovementsType.POSTING: "Оприбуткування",
     MovementsType.WRITE_OFF: "Списання",
     MovementsType.MOVEMENT: "Переміщення",
     MovementsType.ISSUE: "Видача",

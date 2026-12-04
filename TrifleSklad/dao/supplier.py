@@ -10,6 +10,7 @@ from TrifleSklad.models import (
     Admission,
     Movement,
     MovementProductsCatalog,
+    Posting,
     ProductCatalog,
     Supplier,
 )
@@ -213,6 +214,18 @@ class SupplierDao:
                 select(func.count(Admission.id))
                 .join(Movement, Movement.id == Admission.id)
                 .where(Admission.id_supplier == supplier_id)
+                .where(Movement.status != MovementsStatus.CANCELED)
+            ).one()
+            or 0
+        )
+
+    @staticmethod
+    def count_active_postings(session: Session, supplier_id: int) -> int:
+        return int(
+            session.exec(
+                select(func.count(Posting.id))
+                .join(Movement, Movement.id == Posting.id)
+                .where(Posting.id_supplier == supplier_id)
                 .where(Movement.status != MovementsStatus.CANCELED)
             ).one()
             or 0

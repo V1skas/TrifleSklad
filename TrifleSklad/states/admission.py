@@ -984,6 +984,14 @@ class MovementProductCatalogDetailedViewState(rx.State):
         edit_adm = await self.get_state(EditAdmissionState)
         if edit_adm.is_open_product_catalog_dialog and edit_adm.item is not None and edit_adm.item.id is not None:
             edit_adm._keep_product_dialog_admission_id = edit_adm.item.id
+        from TrifleSklad.states.posting import EditPostingState, ViewPostingState
+
+        view_post = await self.get_state(ViewPostingState)
+        if view_post.dialog_open and view_post.item is not None and view_post.item.id is not None:
+            view_post._keep_product_dialog_posting_id = view_post.item.id
+        edit_post = await self.get_state(EditPostingState)
+        if edit_post.is_open_product_catalog_dialog and edit_post.item is not None and edit_post.item.id is not None:
+            edit_post._keep_product_dialog_posting_id = edit_post.item.id
         return rx.redirect(f"{routes.REPORTS_UNITS_VIEW_ID}{unit_id}")
 
 

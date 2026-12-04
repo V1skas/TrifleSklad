@@ -146,6 +146,9 @@ class SupplierService:
         adm_cnt = SupplierDao.count_active_admissions(session, supplier_id)
         if adm_cnt > 0:
             reasons.append(f"нескасованих постачань — {adm_cnt}")
+        post_cnt = SupplierDao.count_active_postings(session, supplier_id)
+        if post_cnt > 0:
+            reasons.append(f"нескасованих оприбуткувань — {post_cnt}")
         return format_reasons_message("Неможливо видалити постачальника", reasons)
 
     def can_delete(self, supplier_id: int) -> Tuple[bool, str]:

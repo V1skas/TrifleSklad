@@ -17,6 +17,9 @@ from TrifleSklad.audit.actions.movement import (
     ClientIssueUpdated,
     IssueCreated,
     IssueUpdated,
+    PostingCreated,
+    PostingDeleted,
+    PostingUpdated,
     SaleCreated,
     SaleReturnCreated,
     SaleReturnUpdated,
@@ -57,6 +60,7 @@ from TrifleSklad.models import (
     NDSRate,
     Owner,
     PaymentType,
+    Posting,
     Product,
     ProductCatalog,
     ProductCategory,
@@ -2096,12 +2100,13 @@ class ProductDAO:
             if parent_id is not None:
                 children.setdefault(parent_id, []).append(uid)
 
-        # Дата постачання (ADMISSION) для кожної одиниці (або її кореневого предка):
+        # Дата постачання/оприбуткування (ADMISSION/POSTING) для кожної одиниці (або її кореневого предка):
         # одиниця фізично не може існувати на складі раніше свого постачання.
+        receipt_types = (MovementsType.ADMISSION, MovementsType.POSTING)
         direct_adm_date: Dict[int, str] = {}
         for uid, movs in movements_by_unit.items():
             for _mid, mdate, mtype, _inc_st, _dst_st in movs:
-                if mtype == MovementsType.ADMISSION and mdate:
+                if mtype in receipt_types and mdate:
                     if uid not in direct_adm_date or mdate < direct_adm_date[uid]:
                         direct_adm_date[uid] = mdate
 
@@ -2174,7 +2179,7 @@ class ProductDAO:
                 movs_up_to = [m for m in u_movs if m[1] <= date_limit]
                 movs_up_to.sort(
                     key=lambda m: (
-                        0 if m[2] == MovementsType.ADMISSION else 1,
+                        0 if m[2] in receipt_types else 1,
                         m[1],
                         m[0],
                     )
@@ -2188,7 +2193,7 @@ class ProductDAO:
                         eff_storage_id = cur_storage_id
                     else:
                         _mid, _mdate, mtype, inc_st, dst_st = movs_up_to[-1]
-                        if mtype == MovementsType.ADMISSION:
+                        if mtype in receipt_types:
                             eff_storage_id = (
                                 dst_st
                                 if dst_st is not None
@@ -2214,7 +2219,7 @@ class ProductDAO:
                         continue
                     if movs_after:
                         first_after_type = movs_after[0][2]
-                        if first_after_type == MovementsType.ADMISSION:
+                        if first_after_type in receipt_types:
                             continue
                         eff_storage_id = movs_after[0][3]
                     else:
@@ -2476,7 +2481,7 @@ class ProductDAO:
                 )
                 .join(Movement, Movement.id == MovementProductsCatalog.id_movement)
                 .where(MovementProducts.id_product == root.id)
-                .where(Movement.type == MovementsType.ADMISSION)
+                .where(Movement.type.in_([MovementsType.ADMISSION, MovementsType.POSTING]))
                 .order_by(MovementProductsCatalog.id)
                 .limit(1)
             ).first()
@@ -3445,7 +3450,7 @@ class MovementDAO:
             )
             .join(Movement, Movement.id == MovementProductsCatalog.id_movement)
             .where(MovementProductsCatalog.id_product_catalog.in_(catalog_ids))
-            .where(Movement.type == MovementsType.ADMISSION)
+            .where(Movement.type.in_([MovementsType.ADMISSION, MovementsType.POSTING]))
             .where(Movement.status != MovementsStatus.CANCELED)
             .order_by(
                 Movement.date.desc(),
@@ -3631,7 +3636,7 @@ class MovementDAO:
             effective_units = len(units) if accounting != "all" else int(count or 0)
             base_price = float(price or 0)
             line_cost: Optional[float] = None
-            if movement.type == MovementsType.ADMISSION:
+            if movement.type in (MovementsType.ADMISSION, MovementsType.POSTING):
                 # Та сама логіка, що `_admission_unit_lines` у states/admission.py
                 # (ручна ціна одиниці — абсолютна; подільний з фікс. ємністю —
                 # пропорційно), але по обсягу НА МОМЕНТ постачання.
@@ -3696,13 +3701,15 @@ class MovementDAO:
             incoming_owner, destination_owner, exclude_canceled, movement_types,
             accounting=accounting,
         )
+        adm_supplier = aliased(Supplier)
+        post_supplier = aliased(Supplier)
         statement = (
             select(
                 Movement,
                 MovementProductsCatalog.id,
                 MovementProductsCatalog.count,
                 MovementProductsCatalog.price,
-                Supplier.title,
+                func.coalesce(adm_supplier.title, post_supplier.title),
                 ProductCatalog.id,
                 ProductCatalog.title,
                 ProductCatalog.divisible,
@@ -3718,7 +3725,9 @@ class MovementDAO:
                 ProductCatalog.id == MovementProductsCatalog.id_product_catalog,
             )
             .outerjoin(Admission, Admission.id == Movement.id)
-            .outerjoin(Supplier, Supplier.id == Admission.id_supplier)
+            .outerjoin(adm_supplier, adm_supplier.id == Admission.id_supplier)
+            .outerjoin(Posting, Posting.id == Movement.id)
+            .outerjoin(post_supplier, post_supplier.id == Posting.id_supplier)
             .options(
                 joinedload(Movement.incoming_storage),
                 joinedload(Movement.destination_storage),
@@ -3766,13 +3775,15 @@ class MovementDAO:
             incoming_owner, destination_owner, exclude_canceled, category_id,
             search, movement_types, accounting=accounting,
         )
+        adm_supplier = aliased(Supplier)
+        post_supplier = aliased(Supplier)
         statement = (
             select(
                 Movement,
                 MovementProductsCatalog.id,
                 MovementProductsCatalog.count,
                 MovementProductsCatalog.price,
-                Supplier.title,
+                func.coalesce(adm_supplier.title, post_supplier.title),
                 ProductCatalog.id,
                 ProductCatalog.title,
                 ProductCatalog.divisible,
@@ -3788,7 +3799,9 @@ class MovementDAO:
                 ProductCatalog.id == MovementProductsCatalog.id_product_catalog,
             )
             .outerjoin(Admission, Admission.id == Movement.id)
-            .outerjoin(Supplier, Supplier.id == Admission.id_supplier)
+            .outerjoin(adm_supplier, adm_supplier.id == Admission.id_supplier)
+            .outerjoin(Posting, Posting.id == Movement.id)
+            .outerjoin(post_supplier, post_supplier.id == Posting.id_supplier)
             .options(
                 joinedload(Movement.incoming_storage),
                 joinedload(Movement.destination_storage),
@@ -4168,21 +4181,41 @@ class NDSRateDAO:
             return False, "Системна помилка!"
 
 
-class AdmissionDAO:
-    @classmethod
-    def get_all(cls) -> List[Admission]:
-        statement = select(Admission)
+class _BaseReceiptDAO:
+    """Спільна DAO-логіка для первинних приходів на склад: `Admission` (Постачання)
+    та `Posting` (Оприбуткування поза постачанням)."""
 
+    MODEL = Admission
+    AUDIT_CREATED = AdmissionCreated
+    AUDIT_UPDATED = AdmissionUpdated
+    AUDIT_DELETED = AdmissionDeleted
+    ENTITY_GENITIVE = "Постачання"
+    MSG_ADDED = "Постачання успішно додано!"
+    MSG_ADD_ERR = "Помилка! Постачання не може бути додано."
+    MSG_NOT_FOUND = "Помилка! Постачання не знайдено."
+    MSG_EDITED = "Постачання успішно змінено!"
+    MSG_EDIT_ERR = "Помилка! Постачання не може бути змінено."
+    MSG_DELETED = "Постачання успішно видалено!"
+    MSG_DELETE_ERR = "Помилка! Постачання не може бути видалено."
+    MSG_DELETE_USED = (
+        "Помилка! Постачання не може бути видалено, оскільки товари вже використовуються в інших рухах."
+    )
+    MSG_DUP_INVOICE = "Постачання з таким номером накладної оплати вже існує!"
+
+    @classmethod
+    def get_all(cls):
+        statement = select(cls.MODEL)
         with rx.session() as session:
             return session.exec(statement).all()
 
     @classmethod
-    def get_all_with_all_relationship(cls) -> List[Admission]:
-        statement = select(Admission).options(
-            joinedload(Admission.supplier),
-            joinedload(Admission.payment_type),
-            joinedload(Admission.nds_rate),
-            joinedload(Admission.movement).options(
+    def get_all_with_all_relationship(cls):
+        m = cls.MODEL
+        statement = select(m).options(
+            joinedload(m.supplier),
+            joinedload(m.payment_type),
+            joinedload(m.nds_rate),
+            joinedload(m.movement).options(
                 selectinload(Movement.products_catalog).options(
                     joinedload(MovementProductsCatalog.product),
                     selectinload(MovementProductsCatalog.products).options(
@@ -4195,32 +4228,29 @@ class AdmissionDAO:
                 joinedload(Movement.destination_owner),
             ),
         )
-
         with rx.session() as session:
-            admissions = session.exec(statement).all()
-
-            if len(admissions) > 0:
+            items = session.exec(statement).all()
+            if len(items) > 0:
                 session.expunge_all()
-            return list(admissions)
+            return list(items)
 
     @classmethod
-    def get_all_with_supplier_movement_storage_owner(cls) -> List[Admission]:
-        statement = select(Admission).options(
-            joinedload(Admission.supplier),
-            joinedload(Admission.payment_type),
-            joinedload(Admission.nds_rate),
-            joinedload(Admission.movement).options(
+    def get_all_with_supplier_movement_storage_owner(cls):
+        m = cls.MODEL
+        statement = select(m).options(
+            joinedload(m.supplier),
+            joinedload(m.payment_type),
+            joinedload(m.nds_rate),
+            joinedload(m.movement).options(
                 joinedload(Movement.destination_storage),
                 joinedload(Movement.destination_owner),
             ),
         )
-
         with rx.session() as session:
-            admissions = session.exec(statement).all()
-
-            if len(admissions) > 0:
+            items = session.exec(statement).all()
+            if len(items) > 0:
                 session.expunge_all()
-            return list(admissions)
+            return list(items)
 
     @classmethod
     def get_paginated(
@@ -4239,101 +4269,107 @@ class AdmissionDAO:
         sort_by: str = "id",
         sort_dir: str = "desc",
         sort_specs: Optional[List[Tuple[str, str]]] = None,
-    ) -> tuple[int, List[Admission]]:
+    ):
+        m = cls.MODEL
         conditions = movement_filter_conditions(
-            date_from, date_to, statuses,
-            incoming_storage, destination_storage, incoming_owner, destination_owner,
+            date_from,
+            date_to,
+            statuses,
+            incoming_storage,
+            destination_storage,
+            incoming_owner,
+            destination_owner,
             catalog_ids,
         )
         movement_ids = select(Movement.id)
         for cond in conditions:
             movement_ids = movement_ids.where(cond)
 
-        # Фільтр за постачальником — на таблиці Admission.
-        admission_conditions = []
+        receipt_conditions = []
         if supplier and supplier not in ("", "all"):
-            try:
-                admission_conditions.append(Admission.id_supplier == int(supplier))
-            except (TypeError, ValueError):
-                pass
+            if supplier == "none":
+                receipt_conditions.append(m.id_supplier.is_(None))
+            else:
+                try:
+                    receipt_conditions.append(m.id_supplier == int(supplier))
+                except (TypeError, ValueError):
+                    pass
 
         with rx.session() as session:
-            count_stmt = select(func.count(Admission.id)).where(
-                Admission.id.in_(movement_ids)
-            )
-            for cond in admission_conditions:
+            count_stmt = select(func.count(m.id)).where(m.id.in_(movement_ids))
+            for cond in receipt_conditions:
                 count_stmt = count_stmt.where(cond)
             total = session.exec(count_stmt).one()
             total_pages = max(1, math.ceil(total / limit))
             skip = (max(1, page) - 1) * limit
 
             statement = (
-                select(Admission)
-                .join(Movement, Admission.id == Movement.id)
-                .outerjoin(Supplier, Admission.id_supplier == Supplier.id)
+                select(m)
+                .join(Movement, m.id == Movement.id)
+                .outerjoin(Supplier, m.id_supplier == Supplier.id)
                 .outerjoin(Storage, Movement.id_destination_storage == Storage.id)
                 .outerjoin(Owner, Movement.id_destination_owner == Owner.id)
-                .outerjoin(PaymentType, Admission.id_payment_type == PaymentType.id)
+                .outerjoin(PaymentType, m.id_payment_type == PaymentType.id)
                 .options(
-                    joinedload(Admission.supplier),
-                    joinedload(Admission.payment_type),
-                    joinedload(Admission.nds_rate),
-                    joinedload(Admission.movement).options(
+                    joinedload(m.supplier),
+                    joinedload(m.payment_type),
+                    joinedload(m.nds_rate),
+                    joinedload(m.movement).options(
                         joinedload(Movement.destination_storage),
                         joinedload(Movement.destination_owner),
                     ),
                 )
-                .where(Admission.id.in_(movement_ids))
+                .where(m.id.in_(movement_ids))
             )
-            for cond in admission_conditions:
+            for cond in receipt_conditions:
                 statement = statement.where(cond)
 
             sort_map = {
-                "id": Admission.id,
+                "id": m.id,
                 "date": Movement.date,
                 "supplier": func.lower(func.coalesce(Supplier.title, "")),
                 "storage": func.lower(func.coalesce(Storage.title, "")),
                 "owner": func.lower(func.coalesce(Owner.title, "")),
                 "payment_type": func.lower(func.coalesce(PaymentType.title, "")),
                 "total_cost": func.coalesce(Movement.total_cost, 0.0),
-                "flag_nds": Admission.flag_nds,
+                "flag_nds": m.flag_nds,
                 "status": Movement.status,
             }
             statement = _apply_order_by(
                 statement,
                 sort_map,
                 sort_specs=sort_specs,
-                tie_breaker_col=Admission.id,
+                tie_breaker_col=m.id,
                 sort_by=sort_by,
                 sort_dir=sort_dir,
                 default_col="id",
                 default_dir="desc",
             ).offset(skip).limit(limit)
-            admissions = session.exec(statement).all()
-            if len(admissions) > 0:
+            items = session.exec(statement).all()
+            if len(items) > 0:
                 session.expunge_all()
-            return total_pages, list(admissions)
+            return total_pages, list(items)
 
     @classmethod
-    def get_by_id(cls, id: str) -> Optional[Admission]:
-        statement = select(Admission).where(Admission.id == id)
-
+    def get_by_id(cls, id: str):
+        m = cls.MODEL
+        statement = select(m).where(m.id == id)
         with rx.session() as session:
-            admission = session.exec(statement).one_or_none()
-
-            if admission:
-                session.expunge(admission)
-            return admission
+            item = session.exec(statement).one_or_none()
+            if item:
+                session.expunge(item)
+            return item
 
     @classmethod
-    def get_by_id_with_all_relationship(cls, id: str) -> Optional[Admission]:
+    def get_by_id_with_all_relationship(cls, id: str):
+        m = cls.MODEL
         statement = (
-            select(Admission)
+            select(m)
             .options(
-                joinedload(Admission.supplier),
-                joinedload(Admission.payment_type),
-                joinedload(Admission.nds_rate),
-                joinedload(Admission.movement).options(
+                joinedload(m.supplier),
+                joinedload(m.payment_type),
+                joinedload(m.nds_rate),
+                joinedload(m.movement).options(
                     selectinload(Movement.products_catalog).options(
                         joinedload(MovementProductsCatalog.product),
                         selectinload(MovementProductsCatalog.products).options(
@@ -4346,26 +4382,23 @@ class AdmissionDAO:
                     joinedload(Movement.destination_owner),
                 ),
             )
-            .where(Admission.id == id)
+            .where(m.id == id)
         )
-
         with rx.session() as session:
-            admission = session.exec(statement).one_or_none()
-
-            if admission:
-                session.expunge(admission)
-            return admission
+            item = session.exec(statement).one_or_none()
+            if item:
+                session.expunge(item)
+            return item
 
     @classmethod
-    def get_by_id_with_supplier_movement_product_storage_owner(
-        cls, id: str
-    ) -> Optional[Admission]:
+    def get_by_id_with_supplier_movement_product_storage_owner(cls, id: str):
+        m = cls.MODEL
         statement = (
-            select(Admission)
+            select(m)
             .options(
-                joinedload(Admission.supplier),
-                joinedload(Admission.payment_type),
-                joinedload(Admission.movement).options(
+                joinedload(m.supplier),
+                joinedload(m.payment_type),
+                joinedload(m.movement).options(
                     selectinload(Movement.products_catalog).options(
                         joinedload(MovementProductsCatalog.product),
                     ),
@@ -4373,15 +4406,13 @@ class AdmissionDAO:
                     joinedload(Movement.destination_owner),
                 ),
             )
-            .where(Admission.id == id)
+            .where(m.id == id)
         )
-
         with rx.session() as session:
-            admission = session.exec(statement).one_or_none()
-
-            if admission:
-                session.expunge(admission)
-            return admission
+            item = session.exec(statement).one_or_none()
+            if item:
+                session.expunge(item)
+            return item
 
     @staticmethod
     def normalize_invoice_number(invoice_number: Optional[str]) -> Optional[str]:
@@ -4397,83 +4428,85 @@ class AdmissionDAO:
         if normalized is None:
             return False
 
-        statement = select(Admission).where(func.trim(Admission.invoice_number) == normalized)
+        m = cls.MODEL
+        statement = select(m).where(func.trim(m.invoice_number) == normalized)
         if exclude_id is not None:
-            statement = statement.where(Admission.id != exclude_id)
+            statement = statement.where(m.id != exclude_id)
 
         with rx.session() as session:
             return session.exec(statement).first() is not None
 
     @classmethod
-    def add_one(cls, movement: Admission, actor_login: str) -> tuple[bool, str, int]:
+    def add_one(cls, receipt, actor_login: str) -> tuple[bool, str, int]:
+        m = cls.MODEL
         try:
-            movement.invoice_number = cls.normalize_invoice_number(movement.invoice_number)
-            _reconcile_catalog_instances(movement.movement)
+            receipt.invoice_number = cls.normalize_invoice_number(receipt.invoice_number)
+            _reconcile_catalog_instances(receipt.movement)
             with rx.session() as session:
-                if movement.invoice_number is not None:
-                    dup_stmt = select(Admission.id).where(
-                        func.trim(Admission.invoice_number) == movement.invoice_number
+                if receipt.invoice_number is not None:
+                    dup_stmt = select(m.id).where(
+                        func.trim(m.invoice_number) == receipt.invoice_number
                     )
                     if session.exec(dup_stmt).first() is not None:
-                        return False, "Постачання з таким номером накладної оплати вже існує!", -1
+                        return False, cls.MSG_DUP_INVOICE, -1
 
                 session.expire_on_commit = False
-                session.add(movement)
+                session.add(receipt)
                 session.flush()
 
                 position_lines = diff_position_lines(
-                    None, movement.movement.products_catalog, session,
+                    None,
+                    receipt.movement.products_catalog,
+                    session,
                     key=lambda x: x.id_product_catalog,
-                    title=movement_position_title, label=movement_position_label,
+                    title=movement_position_title,
+                    label=movement_position_label,
                 )
                 record_action(
-                    session, actor_login, movement.id,
-                    AdmissionCreated.for_create(movement_view(movement), session, lines=position_lines),
+                    session,
+                    actor_login,
+                    receipt.id,
+                    cls.AUDIT_CREATED.for_create(
+                        movement_view(receipt), session, lines=position_lines
+                    ),
                 )
 
                 session.commit()
-                return True, "Постачання успішно додано!", movement.id
+                return True, cls.MSG_ADDED, receipt.id
 
-        except IntegrityError as e:
-            return False, "Помилка! Постачання не може бути додано.", -1
-        except SQLAlchemyError as e:
+        except IntegrityError:
+            return False, cls.MSG_ADD_ERR, -1
+        except SQLAlchemyError:
             return False, "Системна помилка!", -1
 
     @classmethod
     def edit_one(
         cls,
-        admission: Admission,
+        receipt,
         actor_login: str,
         reason: str = "",
         removed_line_ids: Optional[List[int]] = None,
     ) -> tuple[bool, str, int]:
-        """Редагування постачання. `reason` — необов'язкова причина коригування при
-        повному редагуванні (йде в аудит). `removed_line_ids` — позиції, які
-        користувач прибрав із переліку у формі: видаляються тут, у тій самій
-        транзакції (раніше рядок зникав із БД одразу при кліку, ще до збереження).
-
-        Одиниці, що випали зі складу позицій, видаляються фізично: постачання —
-        це рух, який їх породив, тож інакше вони лишились би в залишках без
-        жодного руху (session.merge прибирає лише рядки зв'язку)."""
+        m = cls.MODEL
         try:
-            admission.invoice_number = cls.normalize_invoice_number(admission.invoice_number)
-            _reconcile_catalog_instances(admission.movement)
+            receipt.invoice_number = cls.normalize_invoice_number(receipt.invoice_number)
+            _reconcile_catalog_instances(receipt.movement)
             with rx.session() as session:
-                old_admission = session.get(Admission, admission.id)
-                if old_admission is None:
-                    return False, "Помилка! Постачання не знайдено.", -1
-                if admission.invoice_number is not None:
-                    dup_stmt = select(Admission.id).where(
-                        func.trim(Admission.invoice_number) == admission.invoice_number,
-                        Admission.id != admission.id,
+                old_receipt = session.get(m, receipt.id)
+                if old_receipt is None:
+                    return False, cls.MSG_NOT_FOUND, -1
+                if receipt.invoice_number is not None:
+                    dup_stmt = select(m.id).where(
+                        func.trim(m.invoice_number) == receipt.invoice_number,
+                        m.id != receipt.id,
                     )
                     if session.exec(dup_stmt).first() is not None:
-                        return False, "Постачання з таким номером накладної оплати вже існує!", -1
-                old_snapshot = AdmissionUpdated.snapshot(movement_view(old_admission))
-                old_positions = snapshot_position_lines(old_admission.movement.products_catalog)
+                        return False, cls.MSG_DUP_INVOICE, -1
+                old_snapshot = cls.AUDIT_UPDATED.snapshot(movement_view(old_receipt))
+                old_positions = snapshot_position_lines(old_receipt.movement.products_catalog)
                 old_units = [
                     product
-                    for position in old_admission.movement.products_catalog
+                    for position in old_receipt.movement.products_catalog
                     for product in position.products
                 ]
                 old_unit_rows = snapshot_unit_rows(old_units)
@@ -4483,7 +4516,7 @@ class AdmissionDAO:
                     if not flag:
                         return False, text, -1
 
-                merged = session.merge(admission)
+                merged = session.merge(receipt)
                 session.flush()
 
                 kept_unit_ids = {
@@ -4504,13 +4537,18 @@ class AdmissionDAO:
                     ]
                 )
                 position_lines = diff_position_lines(
-                    old_positions, merged.movement.products_catalog, session,
+                    old_positions,
+                    merged.movement.products_catalog,
+                    session,
                     key=lambda x: x.id_product_catalog,
-                    title=movement_position_title, label=movement_position_label,
+                    title=movement_position_title,
+                    label=movement_position_label,
                 )
                 record_action(
-                    session, actor_login, merged.id,
-                    AdmissionUpdated.from_diff(
+                    session,
+                    actor_login,
+                    merged.id,
+                    cls.AUDIT_UPDATED.from_diff(
                         old_snapshot,
                         movement_view(merged),
                         session,
@@ -4520,18 +4558,15 @@ class AdmissionDAO:
                 )
 
                 session.commit()
-                return True, "Постачання успішно змінено!", admission.id
+                return True, cls.MSG_EDITED, receipt.id
 
-        except IntegrityError as e:
-            return False, "Помилка! Постачання не може бути змінено.", -1
-        except SQLAlchemyError as e:
+        except IntegrityError:
+            return False, cls.MSG_EDIT_ERR, -1
+        except SQLAlchemyError:
             return False, "Системна помилка!", -1
 
     @classmethod
     def can_edit_products(cls, id: int) -> bool:
-        """Чи можна редагувати перелік ТМЦ цього поставлення — той самий
-        конфлікт-чек, що й у delete_one: жодна з одиниць цього поставлення не
-        повинна фігурувати в іншому русі (напр. вже переміщена/списана)."""
         with rx.session() as session:
             movements_products_catalog = session.exec(
                 select(MovementProductsCatalog).where(
@@ -4562,15 +4597,10 @@ class AdmissionDAO:
             ).all()
             return len(other_movements_with_current_products) == 0
 
-    @staticmethod
+    @classmethod
     def _delete_line_in_session(
-        session, id_movement_products_catalog: int, *, actor_login: Optional[str] = None
+        cls, session, id_movement_products_catalog: int, *, actor_login: Optional[str] = None
     ) -> tuple[bool, str]:
-        """Видаляє рядок переліку ТМЦ поставлення разом з його одиницями у ПЕРЕДАНІЙ
-        сесії (без commit) — за умови, що жодна одиниця рядка не фігурує в іншому
-        русі. `actor_login` заданий — пише окремий запис аудиту (самостійне
-        видалення позиції); None — виклик усередині edit_one, де аудит формується
-        одним записом на все збереження."""
         mpc: Optional[MovementProductsCatalog] = session.get(
             MovementProductsCatalog, id_movement_products_catalog
         )
@@ -4601,7 +4631,9 @@ class AdmissionDAO:
                 title=movement_position_title(mpc, session),
                 old=movement_position_label(mpc, session),
             )
-            record_action(session, actor_login, mpc.id_movement, AdmissionUpdated(lines=[removed_line]))
+            record_action(
+                session, actor_login, mpc.id_movement, cls.AUDIT_UPDATED(lines=[removed_line])
+            )
 
         for item in products_in_line:
             session.delete(item)
@@ -4613,9 +4645,6 @@ class AdmissionDAO:
 
     @classmethod
     def delete_product_line(cls, id_movement_products_catalog: int, actor_login: str) -> tuple[bool, str]:
-        """Видаляє один рядок переліку ТМЦ поставлення (позицію каталогу разом
-        з усіма її одиницями) — за умови, що жодна з одиниць цього рядка не
-        фігурує в іншому русі. Використовується при редагуванні поставлення."""
         try:
             with rx.session() as session:
                 flag, text = cls._delete_line_in_session(
@@ -4633,9 +4662,10 @@ class AdmissionDAO:
 
     @classmethod
     def delete_one(cls, id: int, actor_login: str, reason: str = "") -> tuple[bool, str]:
+        m = cls.MODEL
         try:
             with rx.session() as session:
-                admission: Admission = session.get(Admission, id)
+                receipt = session.get(m, id)
                 movement: Movement = session.get(Movement, id)
                 movements_products_catalog: Optional[List[MovementProductsCatalog]] = (
                     session.exec(
@@ -4647,7 +4677,7 @@ class AdmissionDAO:
                 products_in_movement: Optional[List[MovementProducts]] = session.exec(
                     select(MovementProducts).where(
                         MovementProducts.id_movement_product.in_(
-                            [movement.id for movement in movements_products_catalog]
+                            [mpc.id for mpc in movements_products_catalog]
                         )
                     )
                 ).all()
@@ -4675,17 +4705,15 @@ class AdmissionDAO:
                     )
                 ).all()
 
-                if admission is None:
-                    return False, "Помилка! Постачання не знайдено."
+                if receipt is None:
+                    return False, cls.MSG_NOT_FOUND
 
                 if len(other_movements_with_current_products) > 0:
-                    return (
-                        False,
-                        "Помилка! Постачання не може бути видалено, оскільки товари вже використовуються в інших рухах.",
-                    )
+                    return False, cls.MSG_DELETE_USED
 
-                deleted_action = AdmissionDeleted.for_delete(
-                    movement_view(admission), session,
+                deleted_action = cls.AUDIT_DELETED.for_delete(
+                    movement_view(receipt),
+                    session,
                     reason=reason.strip(),
                     lines=[
                         LineChange(
@@ -4702,20 +4730,48 @@ class AdmissionDAO:
                     session.delete(item)
                 for item in movements_products_catalog:
                     session.delete(item)
-                session.delete(admission)
+                session.delete(receipt)
                 session.delete(movement)
 
                 for item in products:
                     session.delete(item)
                 session.commit()
-                return True, "Постачання успішно видалено!"
+                return True, cls.MSG_DELETED
 
-        except IntegrityError as e:
-            return False, "Помилка! Постачання не може бути видалено."
-        except SQLAlchemyError as e:
+        except IntegrityError:
+            return False, cls.MSG_DELETE_ERR
+        except SQLAlchemyError:
             return False, "Системна помилка!"
-        except Exception as e:
+        except Exception:
             return False, "Системна помилка!"
+
+
+class AdmissionDAO(_BaseReceiptDAO):
+    MODEL = Admission
+    AUDIT_CREATED = AdmissionCreated
+    AUDIT_UPDATED = AdmissionUpdated
+    AUDIT_DELETED = AdmissionDeleted
+
+
+class PostingDAO(_BaseReceiptDAO):
+    """DAO для оприбуткувань поза постачанням (MovementsType.POSTING)."""
+
+    MODEL = Posting
+    AUDIT_CREATED = PostingCreated
+    AUDIT_UPDATED = PostingUpdated
+    AUDIT_DELETED = PostingDeleted
+    ENTITY_GENITIVE = "Оприбуткування"
+    MSG_ADDED = "Оприбуткування успішно додано!"
+    MSG_ADD_ERR = "Помилка! Оприбуткування не може бути додано."
+    MSG_NOT_FOUND = "Помилка! Оприбуткування не знайдено."
+    MSG_EDITED = "Оприбуткування успішно змінено!"
+    MSG_EDIT_ERR = "Помилка! Оприбуткування не може бути змінено."
+    MSG_DELETED = "Оприбуткування успішно видалено!"
+    MSG_DELETE_ERR = "Помилка! Оприбуткування не може бути видалено."
+    MSG_DELETE_USED = (
+        "Помилка! Оприбуткування не може бути видалено, оскільки товари вже використовуються в інших рухах."
+    )
+    MSG_DUP_INVOICE = "Оприбуткування з таким номером накладної вже існує!"
 
 
 class IssueDAO:

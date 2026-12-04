@@ -33,10 +33,13 @@ def _storage_owner_label(storage, owner) -> str:
 
 
 def _sender_label(movement, supplier_title: Optional[str]) -> str:
-    """Відправник руху за типом: постачання → постачальник; повернення
-    продажу → «Клієнт»; решта → склад/власник відправлення."""
+    """Відправник руху за типом: постачання → постачальник; оприбуткування →
+    постачальник або «Поза постачанням»; повернення продажу → «Клієнт»;
+    решта → склад/власник відправлення."""
     if movement.type == MovementsType.ADMISSION:
         return supplier_title or "—"
+    if movement.type == MovementsType.POSTING:
+        return supplier_title or "Поза постачанням"
     if movement.type == MovementsType.SALE_RETURN:
         return "Клієнт"
     return _storage_owner_label(movement.incoming_storage, movement.incoming_owner)
@@ -62,6 +65,8 @@ def _format_csv_line(line, divisible: bool, include_title: bool = False) -> list
     src_storage = m.incoming_storage.title if m.incoming_storage else "—"
     if m.type == MovementsType.ADMISSION:
         sender = line.supplier_title or "—"
+    elif m.type == MovementsType.POSTING:
+        sender = line.supplier_title or "Поза постачанням"
     elif m.type == MovementsType.SALE_RETURN:
         sender = line.sender or "Клієнт"
     else:
@@ -85,7 +90,7 @@ def _format_csv_line(line, divisible: bool, include_title: bool = False) -> list
 
     qty_str = format_amount(line.amount) if divisible else str(line.units)
 
-    is_admission = m.type == MovementsType.ADMISSION
+    is_admission = m.type in (MovementsType.ADMISSION, MovementsType.POSTING)
     unit_price_str = f"{line.price:.2f}" if is_admission else "—"
     line_cost_str = (
         f"{line.line_cost:.2f}"
@@ -226,9 +231,10 @@ class CatalogMovementsReportState(AppState):
             unit_display = unit if divisible else "од."
             cat_stat = stats.get(cat_id, {})
 
-            # Поставлено
+            # Поставлено (ADMISSION + POSTING)
             adm_u, adm_a = cat_stat.get(MovementsType.ADMISSION, (0, 0.0))
-            adm_str = _fmt_stat(adm_u, adm_a, divisible)
+            post_u, post_a = cat_stat.get(MovementsType.POSTING, (0, 0.0))
+            adm_str = _fmt_stat(adm_u + post_u, adm_a + post_a, divisible)
 
             # Видано (ISSUE + CLIENT_ISSUE)
             iss_u1, iss_a1 = cat_stat.get(MovementsType.ISSUE, (0, 0.0))
@@ -551,9 +557,10 @@ class CatalogMovementsReportState(AppState):
                 return f"{units} од. ({units} {unit})"
             return f"{units} од."
 
-        # Поставлено
+        # Поставлено (ADMISSION + POSTING)
         adm_u, adm_a = cat_stats.get(MovementsType.ADMISSION, (0, 0.0))
-        self.dialog_delivered = _fmt_dlg_stat(adm_u, adm_a)
+        post_u, post_a = cat_stats.get(MovementsType.POSTING, (0, 0.0))
+        self.dialog_delivered = _fmt_dlg_stat(adm_u + post_u, adm_a + post_a)
 
         # Видано (ISSUE + CLIENT_ISSUE)
         iss_u1, iss_a1 = cat_stats.get(MovementsType.ISSUE, (0, 0.0))
@@ -628,7 +635,7 @@ class CatalogMovementsReportState(AppState):
             qty_label = _fmt_dlg_stat(line.units, line.amount)
             unit_price_label = (
                 f"{line.price:.2f}"
-                if m.type == MovementsType.ADMISSION
+                if m.type in (MovementsType.ADMISSION, MovementsType.POSTING)
                 else "—"
             )
             rows.append(
