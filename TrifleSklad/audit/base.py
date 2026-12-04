@@ -99,6 +99,8 @@ class BaseAuditAction(BaseModel):
 
     def summary_text(self) -> str:
         """Короткий підсумок для згорнутого рядка історії (без розгортання)."""
+        if self.summary:
+            return self.summary
         if self.action == "create":
             return "Створено"
         if self.action == "delete":

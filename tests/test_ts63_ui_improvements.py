@@ -314,32 +314,32 @@ def test_multi_sort_state_toggle_cycle(monkeypatch):
     monkeypatch.setattr(ListWriteOffState, "_reload", lambda self: None)
     state = ListWriteOffState()
 
-    # Початковий стан — дефолт
-    assert state.sort_specs == [("id", "desc")]
+    # Початковий стан — дефолт за датою спаданням
+    assert state.sort_specs == [("date", "desc")]
     assert state.has_multiple_sorts is False
-    assert state.sort_directions == {"id": "desc"}
-    assert state.sort_indices == {"id": 1}
-
-    # 1. Клік на інший стовпець ("date") скидає дефолт і робить ("date", "asc")
-    state.toggle_sort("date")
-    assert state.sort_specs == [("date", "asc")]
-    assert state.has_multiple_sorts is False
-    assert state.sort_directions == {"date": "asc"}
+    assert state.sort_directions == {"date": "desc"}
     assert state.sort_indices == {"date": 1}
 
-    # 2. Другий клік на "date" змінює напрямок на "desc"
-    state.toggle_sort("date")
-    assert state.sort_specs == [("date", "desc")]
+    # 1. Клік на інший стовпець ("id") скидає дефолт і робить ("id", "asc")
+    state.toggle_sort("id")
+    assert state.sort_specs == [("id", "asc")]
+    assert state.has_multiple_sorts is False
+    assert state.sort_directions == {"id": "asc"}
+    assert state.sort_indices == {"id": 1}
 
-    # 3. Клік на "status" додає його в ланцюжок: [("date", "desc"), ("status", "asc")]
+    # 2. Другий клік на "id" змінює напрямок на "desc"
+    state.toggle_sort("id")
+    assert state.sort_specs == [("id", "desc")]
+
+    # 3. Клік на "status" додає його в ланцюжок: [("id", "desc"), ("status", "asc")]
     state.toggle_sort("status")
-    assert state.sort_specs == [("date", "desc"), ("status", "asc")]
+    assert state.sort_specs == [("id", "desc"), ("status", "asc")]
     assert state.has_multiple_sorts is True
-    assert state.sort_directions == {"date": "desc", "status": "asc"}
-    assert state.sort_indices == {"date": 1, "status": 2}
+    assert state.sort_directions == {"id": "desc", "status": "asc"}
+    assert state.sort_indices == {"id": 1, "status": 2}
 
-    # 4. Третій клік на "date" (коли він desc) вилучає його: лишається [("status", "asc")]
-    state.toggle_sort("date")
+    # 4. Третій клік на "id" (коли він desc) вилучає його: лишається [("status", "asc")]
+    state.toggle_sort("id")
     assert state.sort_specs == [("status", "asc")]
     assert state.has_multiple_sorts is False
     assert state.sort_directions == {"status": "asc"}
@@ -349,14 +349,14 @@ def test_multi_sort_state_toggle_cycle(monkeypatch):
     state.toggle_sort("status")
     assert state.sort_specs == [("status", "desc")]
 
-    # 6. Третій клік на "status" -> вилучає, повертається до дефолту [("id", "desc")]
+    # 6. Третій клік на "status" -> вилучає, повертається до дефолту [("date", "desc")]
     state.toggle_sort("status")
-    assert state.sort_specs == [("id", "desc")]
+    assert state.sort_specs == [("date", "desc")]
     assert state.has_multiple_sorts is False
 
     # 7. Скидання фільтрів також скидає до дефолту
     state.sort_specs = [("date", "asc"), ("status", "desc")]
     state.reset_filters()
-    assert state.sort_specs == [("id", "desc")]
+    assert state.sort_specs == [("date", "desc")]
 
 

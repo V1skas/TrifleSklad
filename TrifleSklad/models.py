@@ -315,6 +315,7 @@ class Movement(rx.Model, table=True):
     __table_args__ = (
         Index("ix_movements_in_storage_id", "id_incoming_storage", "id"),
         Index("ix_movements_dst_storage_id", "id_destination_storage", "id"),
+        Index("ix_movements_date_id", "date", "id"),
     )
 
     # Table columns

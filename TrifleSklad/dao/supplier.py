@@ -170,7 +170,7 @@ class SupplierDao:
                     joinedload(Admission.nds_rate),
                 )
                 .where(Admission.id_supplier == supplier_id)
-                .order_by(Movement.id.desc())
+                .order_by(Movement.date.desc(), Movement.id.desc())
                 .limit(limit)
             )
             .unique()

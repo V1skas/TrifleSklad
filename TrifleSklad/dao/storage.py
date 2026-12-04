@@ -228,7 +228,7 @@ class StorageDao:
             .join(ClientIssue, ClientIssue.id == Movement.id)
             .where(Movement.id_destination_storage.in_(list(client_ids)))
             .where(Movement.status != MovementsStatus.CANCELED)
-            .order_by(Movement.id.desc())
+            .order_by(Movement.date.desc(), Movement.id.desc())
         ).all()
         result: Dict[int, Tuple[str, str]] = {}
         for sid, contract, addr in rows:
@@ -295,7 +295,7 @@ class StorageDao:
             .where(Movement.id_destination_storage == client_id)
             .where(Movement.type == MovementsType.CLIENT_ISSUE)
             .where(Movement.status != MovementsStatus.CANCELED)
-            .order_by(Movement.id.desc())
+            .order_by(Movement.date.desc(), Movement.id.desc())
         ).all()
         result: Dict[int, Tuple[int, str, str, str]] = {}
         for pid, mid, mdate, contract, addr in rows:
@@ -330,7 +330,7 @@ class StorageDao:
             statement = statement.where(
                 Movement.type.in_([MovementsType.CLIENT_ISSUE, MovementsType.RETURN])
             )
-        statement = statement.order_by(Movement.id.desc()).limit(limit)
+        statement = statement.order_by(Movement.date.desc(), Movement.id.desc()).limit(limit)
         return list(session.exec(statement).unique().all())
 
     @staticmethod

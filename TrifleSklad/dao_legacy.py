@@ -3098,7 +3098,7 @@ class MovementDAO:
             )
             .where(MovementProducts.id_product == product_id)
             .distinct()
-            .order_by(Movement.id)
+            .order_by(Movement.date.asc(), Movement.id.asc())
         )
 
         with rx.session() as session:
@@ -3729,7 +3729,9 @@ class MovementDAO:
         )
         for cond in conditions:
             statement = statement.where(cond)
-        statement = statement.order_by(Movement.id.desc(), MovementProductsCatalog.id.desc())
+        statement = statement.order_by(
+            Movement.date.desc(), Movement.id.desc(), MovementProductsCatalog.id.desc()
+        )
         if limit:
             statement = statement.offset(skip).limit(limit)
 

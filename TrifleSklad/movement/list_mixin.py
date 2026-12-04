@@ -40,8 +40,8 @@ class MovementListFilterMixin(rx.State, mixin=True):
     _limit: int = 20
 
     # Сортування
-    DEFAULT_SORT_SPECS: ClassVar[List[Tuple[str, str]]] = [("id", "desc")]
-    sort_specs: List[Tuple[str, str]] = [("id", "desc")]
+    DEFAULT_SORT_SPECS: ClassVar[List[Tuple[str, str]]] = [("date", "desc")]
+    sort_specs: List[Tuple[str, str]] = [("date", "desc")]
 
     @rx.var
     def sort_directions(self) -> Dict[str, str]:
@@ -57,7 +57,7 @@ class MovementListFilterMixin(rx.State, mixin=True):
 
     @rx.var
     def sort_by(self) -> str:
-        return self.sort_specs[0][0] if self.sort_specs else "id"
+        return self.sort_specs[0][0] if self.sort_specs else "date"
 
     @rx.var
     def sort_dir(self) -> str:

@@ -385,7 +385,7 @@ class ProductCatalogDao:
                 joinedload(Movement.destination_owner),
             )
             .where(MovementProductsCatalog.id_product_catalog == catalog_id)
-            .order_by(Movement.id.desc())
+            .order_by(Movement.date.desc(), Movement.id.desc())
             .limit(limit)
         ).unique().all()
         return [(m, int(cnt or 0)) for m, cnt in rows]

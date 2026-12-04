@@ -42,3 +42,7 @@ doc/ТЗ TrifleSklad.md
 tmp/
 temp/
 /tmp
+
+# Локальные дампы и черновые планы переноса (не коммитить)
+sklad_*.sql
+triflesklad_catalog_migration_plan.md
