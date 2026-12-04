@@ -142,6 +142,7 @@ def header() -> rx.Component:
                 # Завжди веде на головну, незалежно від поточного розділу.
                 href=routes.WELCOME,
                 underline="none",
+                _hover={"& .logo-sklad": {"text_decoration": "underline"}},
                 flex_shrink="0",
             ),
             rx.hstack(

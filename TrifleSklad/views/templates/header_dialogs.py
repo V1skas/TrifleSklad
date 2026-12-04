@@ -7,7 +7,6 @@ from TrifleSklad.views.templates import controls
 
 _HEADER_ICON_HOVER = {
     "color": rx.color("accent", 12),
-    "transform": "translateY(-1px)",
     "transition": "all 0.1s ease-in-out",
     "border_bottom": f"4px solid {rx.color('accent', 9)}",
 }
@@ -18,11 +17,15 @@ def _header_icon_button(*children, **prop) -> rx.Component:
     prop.setdefault("color", rx.color("accent", 11))
     prop.setdefault("border_radius", "0")
     prop.setdefault("size", "4")
-    prop.setdefault("height", "75%")
-    prop.setdefault("padding", "0 0.65em")
+    prop.setdefault("height", "100%")
+    prop.setdefault("aspect_ratio", "1 / 1")
+    prop.setdefault("padding", "0")
     prop.setdefault("margin", "0")
+    prop.setdefault("display", "inline-flex")
+    prop.setdefault("align_items", "center")
+    prop.setdefault("justify_content", "center")
+    prop.setdefault("flex_shrink", "0")
     prop.setdefault("type", "button")
-    prop.setdefault("position", "relative")
     prop.setdefault("_hover", _HEADER_ICON_HOVER)
     return rx.button(*children, **prop)
 
@@ -30,18 +33,24 @@ def _header_icon_button(*children, **prop) -> rx.Component:
 def changelog_button() -> rx.Component:
     return rx.tooltip(
         _header_icon_button(
-            rx.icon("history", size=20),
-            rx.cond(
-                HeaderDialogsState.has_unread_changelog,
-                rx.box(
-                    position="absolute",
-                    top="12px",
-                    right="8px",
-                    width="8px",
-                    height="8px",
-                    border_radius="9999px",
-                    background_color=rx.color("red", 9),
+            rx.box(
+                rx.icon("history", size=20),
+                rx.cond(
+                    HeaderDialogsState.has_unread_changelog,
+                    rx.box(
+                        position="absolute",
+                        top="-2px",
+                        right="-2px",
+                        width="8px",
+                        height="8px",
+                        border_radius="9999px",
+                        background_color=rx.color("red", 9),
+                    ),
                 ),
+                position="relative",
+                display="inline-flex",
+                align_items="center",
+                justify_content="center",
             ),
             on_click=HeaderDialogsState.open_changelog,
         ),

@@ -1504,6 +1504,7 @@ class AddAdmissionState(LookupCreatorsMixin, AppState):
         if self.item.movement.id_destination_owner <= 0:
             yield rx.toast.error("Не обрано власника призначення!")
             return
+        self.item.invoice_number = AdmissionDAO.normalize_invoice_number(self.item.invoice_number)
         if AdmissionDAO.is_invoice_number_exists(self.item.invoice_number):
             yield rx.toast.error("Постачання з таким номером накладної оплати вже існує!")
             return
@@ -1937,6 +1938,7 @@ class EditAdmissionState(FullEditMixin, AppState):
         if self.item.movement.id_destination_owner <= 0:
             yield rx.toast.error("Не обрано власника призначення!")
             return
+        self.item.invoice_number = AdmissionDAO.normalize_invoice_number(self.item.invoice_number)
         if AdmissionDAO.is_invoice_number_exists(self.item.invoice_number, exclude_id=self.item.id):
             yield rx.toast.error("Постачання з таким номером накладної оплати вже існує!")
             return

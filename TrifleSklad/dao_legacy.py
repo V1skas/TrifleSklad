@@ -4381,12 +4381,21 @@ class AdmissionDAO:
                 session.expunge(admission)
             return admission
 
+    @staticmethod
+    def normalize_invoice_number(invoice_number: Optional[str]) -> Optional[str]:
+        """Повертає очищений від пробілів номер накладної або None, якщо значення порожнє."""
+        if invoice_number is None:
+            return None
+        stripped = invoice_number.strip()
+        return stripped if stripped else None
+
     @classmethod
-    def is_invoice_number_exists(cls, invoice_number: str, exclude_id: Optional[int] = None) -> bool:
-        if invoice_number is None or not invoice_number.strip():
+    def is_invoice_number_exists(cls, invoice_number: Optional[str], exclude_id: Optional[int] = None) -> bool:
+        normalized = cls.normalize_invoice_number(invoice_number)
+        if normalized is None:
             return False
 
-        statement = select(Admission).where(Admission.invoice_number == invoice_number.strip())
+        statement = select(Admission).where(func.trim(Admission.invoice_number) == normalized)
         if exclude_id is not None:
             statement = statement.where(Admission.id != exclude_id)
 
@@ -4396,8 +4405,16 @@ class AdmissionDAO:
     @classmethod
     def add_one(cls, movement: Admission, actor_login: str) -> tuple[bool, str, int]:
         try:
+            movement.invoice_number = cls.normalize_invoice_number(movement.invoice_number)
             _reconcile_catalog_instances(movement.movement)
             with rx.session() as session:
+                if movement.invoice_number is not None:
+                    dup_stmt = select(Admission.id).where(
+                        func.trim(Admission.invoice_number) == movement.invoice_number
+                    )
+                    if session.exec(dup_stmt).first() is not None:
+                        return False, "Постачання з таким номером накладної оплати вже існує!", -1
+
                 session.expire_on_commit = False
                 session.add(movement)
                 session.flush()
@@ -4437,11 +4454,19 @@ class AdmissionDAO:
         це рух, який їх породив, тож інакше вони лишились би в залишках без
         жодного руху (session.merge прибирає лише рядки зв'язку)."""
         try:
+            admission.invoice_number = cls.normalize_invoice_number(admission.invoice_number)
             _reconcile_catalog_instances(admission.movement)
             with rx.session() as session:
                 old_admission = session.get(Admission, admission.id)
                 if old_admission is None:
                     return False, "Помилка! Постачання не знайдено.", -1
+                if admission.invoice_number is not None:
+                    dup_stmt = select(Admission.id).where(
+                        func.trim(Admission.invoice_number) == admission.invoice_number,
+                        Admission.id != admission.id,
+                    )
+                    if session.exec(dup_stmt).first() is not None:
+                        return False, "Постачання з таким номером накладної оплати вже існує!", -1
                 old_snapshot = AdmissionUpdated.snapshot(movement_view(old_admission))
                 old_positions = snapshot_position_lines(old_admission.movement.products_catalog)
                 old_units = [
