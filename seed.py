@@ -224,6 +224,7 @@ TABLES_IN_DELETE_ORDER = [
     "nds_rates",
     "auth_tokens",
     "audit_log",
+    "legacy_migration_map",
     "users",
     "workers",
     "roles",

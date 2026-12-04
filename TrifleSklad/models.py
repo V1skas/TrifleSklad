@@ -2,7 +2,7 @@ import sqlite3
 from datetime import datetime
 from typing import ClassVar, List, Optional
 
-from sqlalchemy import Column, DateTime, Index, Text, event, func
+from sqlalchemy import Column, DateTime, Index, String, Text, UniqueConstraint, event, func
 from sqlalchemy.engine import Engine
 from sqlmodel import Field, Relationship
 
@@ -558,3 +558,19 @@ class SystemSetting(rx.Model, table=True):
         sa_column=Column("updated_at", DateTime, nullable=True),
     )
     updated_by: Optional[str] = Field(default=None, foreign_key="users.login", nullable=True)
+
+
+class LegacyMigrationMap(rx.Model, table=True):
+    """Таблиця ідемпотентності перенесення даних зі старого складу (TS-55)."""
+
+    __tablename__ = "legacy_migration_map"
+    __table_args__ = (
+        UniqueConstraint("entity_type", "legacy_key", name="uq_legacy_migration_map_entity_key"),
+    )
+
+    id: int = Field(primary_key=True)
+    entity_type: str = Field(sa_column=Column("entity_type", String(64), nullable=False))
+    legacy_key: str = Field(sa_column=Column("legacy_key", String(191), nullable=False))
+    target_id: int = Field(nullable=False)
+    created_at: str = Field(sa_column=Column("created_at", String(64), nullable=False))
+    details: Optional[str] = Field(default=None, sa_column=Column("details", Text, nullable=True))

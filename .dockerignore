@@ -1,21 +1,14 @@
-# Игнорируем виртуальные окружения
-.venv/
-venv/
-env/
-
-# Игнорируем кэш Python и Reflex
-__pycache__/
-*.pyc
-.web/
-.reflex/
-
-# Игнорируем контроль версий
-.git/
-.gitignore
-
-# Игнорируем локальные базы данных (если используешь SQLite для тестов)
+.git
+.venv
+.web
+__pycache__
+*.py[cod]
 *.db
-*.sqlite3
-
-# Всякие системные штуки
-.DS_Store
+*.db.bak*
+*.sqlite
+sklad_*.sql
+triflesklad_catalog_migration_plan.md
+tests
+.pytest_cache
+tmp
+temp

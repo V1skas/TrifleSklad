@@ -34,6 +34,7 @@ COPY TrifleSklad/ ./TrifleSklad/
 COPY alembic ./alembic/
 COPY assets/ ./assets/
 COPY components/ ./components/
+COPY scripts/ ./scripts/
 
 # RUN uv run reflex export --frontend-only --no-zip
 
