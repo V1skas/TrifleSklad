@@ -41,7 +41,4 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Downgrade schema."""
-    op.drop_index("ix_postings_nds_rate", table_name="postings")
-    op.drop_index("ix_postings_payment_type", table_name="postings")
-    op.drop_index("ix_postings_supplier", table_name="postings")
     op.drop_table("postings")
