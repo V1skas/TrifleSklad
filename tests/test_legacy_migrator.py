@@ -2,6 +2,9 @@
 дедуплікація з «брудною» БД, ідемпотентність, dry-run та AuditLog).
 """
 
+import copy
+import gzip
+import io
 from pathlib import Path
 
 from sqlmodel import select
@@ -227,9 +230,7 @@ def test_migrator_dirty_db_dedup_idempotency_and_dry_run(rx_session, session, tm
 
 
 def test_sql_dump_source_reader_parses_copy_block(tmp_path):
-    dump_file = tmp_path / "mini.sql"
-    dump_file.write_text(
-        """
+    dump_sql = """
 COPY public.tovar_groups (id, name, parent_id) FROM stdin;
 1\tМережеве\\nобладнання\t\\N
 2\tКомутатори\t1
@@ -238,11 +239,308 @@ COPY public.tovar_groups (id, name, parent_id) FROM stdin;
 COPY warehouses (id, name, user_id, main) FROM stdin;
 6\tсклад Острина\t5\tt
 \\.
-""",
-        encoding="utf-8",
-    )
-    snap = SqlDumpSourceReader(dump_file).read()
+"""
+    dump_file = tmp_path / "mini.sql"
+    dump_file.write_text(dump_sql, encoding="utf-8")
+    snap = SqlDumpSourceReader(dump_file, allow_empty=True).read()
     assert len(snap.tovar_groups) == 2
     assert snap.tovar_groups[0]["name"] == "Мережеве\nобладнання"
     assert snap.tovar_groups[1]["parent_id"] == 1
     assert snap.warehouses[0]["main"] is True
+
+    # .sql.gz та '-' stdin
+    gz_file = tmp_path / "mini.sql.gz"
+    with gzip.open(gz_file, "wt", encoding="utf-8") as fh:
+        fh.write(dump_sql)
+    snap_gz = SqlDumpSourceReader(gz_file, allow_empty=True).read()
+    assert snap_gz.tovar_groups == snap.tovar_groups
+
+    snap_stdin = SqlDumpSourceReader("-", stdin_stream=io.StringIO(dump_sql), allow_empty=True).read()
+    assert snap_stdin.warehouses == snap.warehouses
+
+
+def test_sql_dump_source_reader_applies_sql_delta_dml(tmp_path):
+    base_file = tmp_path / "base.sql"
+    base_file.write_text(
+        """
+SET statement_timeout = 0;
+COPY public.tovar_groups (id, name, parent_id) FROM stdin;
+1\tКабель\t\\N
+99\tТимчасова\t\\N
+\\.
+COPY public.tovar_templates (id, name, code, tovar_group_id, input_type, unit) FROM stdin;
+12\tОптика 8в\t\t1\t0\t2
+\\.
+COPY public.warehouses (id, name, user_id, main) FROM stdin;
+6\tсклад Острина\t5\tt
+\\.
+COPY public.tovars (id, date, serial_number, price, count, currency, supplier_id, user_id, tovar_template_id, created_at, updated_at, warranty_expire_date, remark, status) FROM stdin;
+1002\t2020-06-15 00:00:00\t\t12\t150.5\t1\t\\N\t5\t12\t\\N\t\\N\t\\N\t\t1
+\\.
+COPY public.warehouse_tovars (id, date, tovar_id, warehouse_id, count, status, remark) FROM stdin;
+502\t2020-06-15\t1002\t6\t150.5\t1\t
+\\.
+""",
+        encoding="utf-8",
+    )
+
+    delta_gz = tmp_path / "delta.sql.gz"
+    with gzip.open(delta_gz, "wt", encoding="utf-8") as fh:
+        fh.write(
+            """
+-- Позиційний INSERT без списку колонок, E'...' з ';' та лапками, PG type casts, ON CONFLICT
+SELECT pg_catalog.setval('public.tovars_id_seq', 2001, true);
+INSERT INTO public.tovars VALUES
+  (2001, '2026-12-08 10:00:00'::timestamp without time zone, ''::character varying, 15.0, 40.0, 1, NULL, 5, 12, NULL, NULL, NULL, E'Бухта; \\'нова\\'\\nрядок 2', 1)
+ON CONFLICT DO NOTHING;
+INSERT INTO "warehouse_tovars" (id, date, tovar_id, warehouse_id, count, status, remark)
+VALUES (599, '2026-12-08', 2001, 6, 40.0, 1, 'Нова бухта');
+UPDATE ONLY public.warehouse_tovars SET count = 100.5::numeric(10, 2), updated_at = '2026-12-08' WHERE id = 502;
+DELETE FROM public.tovar_groups WHERE id = 99;
+"""
+        )
+
+    snap = SqlDumpSourceReader([base_file, delta_gz]).read()
+    assert [g["id"] for g in snap.tovar_groups] == [1]
+    wt_by_id = {r["id"]: r for r in snap.warehouse_tovars}
+    assert wt_by_id[502]["count"] == 100.5
+    assert wt_by_id[599]["count"] == 40.0
+    t_by_id = {r["id"]: r for r in snap.tovars}
+    assert t_by_id[2001]["remark"] == "Бухта; 'нова'\nрядок 2"
+
+
+def test_nbu_rates_manual_and_fallback_warning(tmp_path):
+    rates = NbuRatesProvider(
+        rates_path=_make_rates(tmp_path).rates_path,
+        allow_network=False,
+        manual_rates={"2026-12-12": 42.5},
+    )
+    assert rates.get_rate("2026-12-12") == (42.5, "2026-12-12")
+    assert rates.fallback_warnings == []
+
+    # 2026-12-15 немає ані в manual, ані в rates.json (остання 2020-06-15 -> gap > 4 днів)
+    val, fb = rates.get_rate("2026-12-15")
+    assert val == 26.8 and fb == "2020-06-15"
+    assert len(rates.fallback_warnings) == 1
+    assert rates.fallback_warnings[0]["requested_date"] == "2026-12-15"
+
+
+def test_migrator_two_pass_delta_transitions_split_and_prod_guard(rx_session, session, tmp_path):
+    rates = NbuRatesProvider(
+        rates_path=_make_rates(tmp_path).rates_path,
+        allow_network=False,
+        manual_rates={"2026-12-12": 42.5},
+    )
+    snap1 = _sample_snapshot()
+    # Додаємо ще один серійний на склад, щоб перевірити захист позицій, змінених у новій БД
+    snap1.tovars.append(
+        {
+            "id": 1008,
+            "date": "2020-06-15 00:00:00",
+            "serial_number": "SN-TOUCHED-PROD",
+            "price": 100.0,
+            "count": 1,
+            "currency": 1,
+            "supplier_id": 100,
+            "user_id": 5,
+            "tovar_template_id": 10,
+            "remark": "",
+            "status": 1,
+        }
+    )
+    snap1.warehouse_tovars.append(
+        {"id": 503, "date": "2020-06-15", "tovar_id": 1008, "warehouse_id": 6, "count": 1.0, "status": 1, "remark": ""}
+    )
+
+    rep1 = run_migration(session.get_bind(), snap1, rates=rates)
+    assert rep1.contour_a_migrated == 3
+
+    # Продуктовий користувач (навіть під логіном 'admin') перемістив SN-TOUCHED-PROD на ТФ у новій БД
+    touched_p = session.exec(
+        select(models.Product).where(models.Product.serial_number == "SN-TOUCHED-PROD")
+    ).one()
+    wh_st = session.exec(
+        select(models.Storage).where(models.Storage.type == StorageType.WAREHOUSE)
+    ).first()
+    tf_st = session.exec(
+        select(models.Storage).where(models.Storage.type == StorageType.TECHNICAL_SITE)
+    ).first()
+    prod_mov = make_movement(
+        session,
+        MovementsType.ISSUE,
+        [touched_p],
+        incoming_storage=wh_st,
+        incoming_owner=touched_p.owner,
+        destination_storage=tf_st,
+        destination_owner=touched_p.owner,
+        date="2026-12-04",
+        status=MovementsStatus.CLOSED,
+    )
+    touched_p.id_storage = tf_st.id
+    session.add(touched_p)
+    session.commit()
+    assert prod_mov.id > 0
+
+    # Формуємо доповнений дамп (Pass 2)
+    snap2 = copy.deepcopy(snap1)
+    # 1) SN-WH-USD: пішов зі складу на техплощадку 2026-12-05
+    snap2.warehouse_tovars[0]["count"] = 0.0
+    snap2.tech_field_tovars.append(
+        {
+            "id": 603,
+            "tech_field_id": 30,
+            "tovar_id": 1001,
+            "status": 1,
+            "count": 1.0,
+            "date": "2026-12-05",
+            "user_id": 5,
+            "remark": "",
+            "responsible_person_id": 20,
+        }
+    )
+    # 2) 15585 (10364407240): повернувся з ТФ під клонованим tovar_id=2001 і виданий клієнту 2026-12-06
+    snap2.tech_field_tovars[0]["status"] = 2
+    snap2.tovars.append(
+        {
+            "id": 2001,
+            "date": "2018-04-01 00:00:00",
+            "serial_number": "10364407240",
+            "price": 0.0,
+            "count": 1,
+            "currency": 1,
+            "supplier_id": 100,
+            "user_id": 5,
+            "tovar_template_id": 11,
+            "remark": "",
+            "status": 1,
+        }
+    )
+    snap2.out_tovars.append(
+        {
+            "id": 707,
+            "date": "2026-12-06",
+            "warehouse_id": 6,
+            "tovar_id": 2001,
+            "count": 1.0,
+            "user_id": 5,
+            "price": 0.0,
+            "_name": None,
+            "f_name": None,
+            "remark": "",
+            "status": 3,
+            "currency": 1,
+            "address": "Дельтова 9",
+            "client_name": "Клієнт Дельта",
+            "agreement_number": "Д-2026",
+        }
+    )
+    # 3) Кабель 150.5 м -> зменшився до 100.5 м на 2026-12-10
+    snap2.warehouse_tovars[1]["count"] = 100.5
+    snap2.warehouse_tovars[1]["updated_at"] = "2026-12-10"
+    # 4) SN-CL-ACTIVE -> списаний (status=2) 2026-12-07
+    snap2.out_tovars.append(
+        {
+            "id": 708,
+            "date": "2026-12-07",
+            "warehouse_id": 6,
+            "tovar_id": 1005,
+            "count": 1.0,
+            "user_id": 5,
+            "price": 0.0,
+            "_name": None,
+            "f_name": None,
+            "remark": "",
+            "status": 2,
+            "currency": 1,
+            "address": "",
+            "client_name": "",
+            "agreement_number": "",
+        }
+    )
+    # 5) SN-TOUCHED-PROD списаний у старій БД -> але змінений у прод-БД, має пропуститися!
+    snap2.warehouse_tovars[2]["count"] = 0.0
+    snap2.out_tovars.append(
+        {
+            "id": 709,
+            "date": "2026-12-08",
+            "warehouse_id": 6,
+            "tovar_id": 1008,
+            "count": 1.0,
+            "user_id": 5,
+            "price": 0.0,
+            "_name": None,
+            "f_name": None,
+            "remark": "",
+            "status": 2,
+            "currency": 1,
+            "address": "",
+            "client_name": "",
+            "agreement_number": "",
+        }
+    )
+    # 6) Нова USD-позиція в дельті за ручним курсом 2026-12-12=42.5
+    snap2.tovars.append(
+        {
+            "id": 2002,
+            "date": "2026-12-12 00:00:00",
+            "serial_number": "SN-NEW-DELTA",
+            "price": 10.0,
+            "count": 1,
+            "currency": 2,
+            "supplier_id": 100,
+            "user_id": 5,
+            "tovar_template_id": 10,
+            "remark": "",
+            "status": 1,
+        }
+    )
+    snap2.warehouse_tovars.append(
+        {"id": 504, "date": "2026-12-12", "tovar_id": 2002, "warehouse_id": 6, "count": 1.0, "status": 1, "remark": ""}
+    )
+
+    rep2 = run_migration(session.get_bind(), snap2, rates=rates)
+    session.expire_all()
+    assert rep2.delta_relocated == 2  # SN-WH-USD (WH->TF) + 10364407240 (TF->CL)
+    assert rep2.delta_bulk_adjusted == 1  # кабель 150.5 -> 100.5
+    assert rep2.delta_written_off == 1  # SN-CL-ACTIVE
+    assert rep2.skipped_prod_modified_units == 1  # SN-TOUCHED-PROD захищено
+    assert rep2.contour_a_migrated == 1  # SN-NEW-DELTA
+
+    # Перевіряємо нові позиції та переходи в БД
+    sn_wh_usd = session.exec(select(models.Product).where(models.Product.serial_number == "SN-WH-USD")).one()
+    assert sn_wh_usd.storage.title == "ТФ Центр"
+
+    san_p = session.exec(select(models.Product).where(models.Product.serial_number == "10364407240")).one()
+    assert san_p.storage.title == "Клієнт Дельта"
+
+    cl_wo = session.exec(select(models.Product).where(models.Product.serial_number == "SN-CL-ACTIVE")).one()
+    assert cl_wo.is_deleted is True
+
+    touched_after = session.exec(
+        select(models.Product).where(models.Product.serial_number == "SN-TOUCHED-PROD")
+    ).one()
+    assert touched_after.is_deleted is False
+    assert touched_after.id_storage == tf_st.id
+
+    # Історичні звіти по бухті: на 2026-12-05 -> 150.5 м, на 2026-12-10 -> 100.5 м
+    stock_before = ProductDAO.get_stock_on_date_grouped(
+        target_date="2026-12-05", search="Оптика 8 волокон", accounting="excluded"
+    )
+    stock_after = ProductDAO.get_stock_on_date_grouped(
+        target_date="2026-12-10", search="Оптика 8 волокон", accounting="excluded"
+    )
+    assert stock_before[0][3] == 150.5
+    assert stock_after[0][3] == 100.5
+
+    # Нова USD позиція за ручним курсом 42.5: 10 * 42.5 = 425.00
+    new_p = session.exec(select(models.Product).where(models.Product.serial_number == "SN-NEW-DELTA")).one()
+    assert ProductDAO.get_acquisition_cost(new_p.id) == 425.0
+
+    # Pass 3 (повторний прогін того самого snap2): 0 змін!
+    movs_before = len(session.exec(select(models.Movement)).all())
+    rep3 = run_migration(session.get_bind(), snap2, rates=rates)
+    assert rep3.delta_relocated == 0
+    assert rep3.delta_bulk_adjusted == 0
+    assert rep3.delta_written_off == 0
+    assert rep3.contour_a_migrated == 0
+    assert len(session.exec(select(models.Movement)).all()) == movs_before

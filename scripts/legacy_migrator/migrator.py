@@ -20,7 +20,14 @@ from sqlalchemy.engine import Engine
 from sqlmodel import Session, select
 
 from TrifleSklad.audit.actions.category import CategoryCreated
-from TrifleSklad.audit.actions.movement import AdmissionCreated, ClientIssueCreated, IssueCreated
+from TrifleSklad.audit.actions.movement import (
+    AdmissionCreated,
+    ClientIssueCreated,
+    IssueCreated,
+    ReturnCreated,
+    TransferCreated,
+    WriteOffCreated,
+)
 from TrifleSklad.audit.actions.owner import OwnerCreated
 from TrifleSklad.audit.actions.payment_type import PaymentTypeCreated
 from TrifleSklad.audit.actions.product_catalog import ProductCatalogCreated
@@ -43,6 +50,7 @@ from TrifleSklad.models import (
     Issue,
     LegacyMigrationMap,
     Movement,
+    MovementProducts,
     MovementProductsCatalog,
     Owner,
     PaymentType,
@@ -117,8 +125,13 @@ class MigrationReport:
     admissions_created: int = 0
     issues_created: int = 0
     client_issues_created: int = 0
+    delta_relocated: int = 0
+    delta_bulk_adjusted: int = 0
+    delta_written_off: int = 0
+    skipped_prod_modified_units: int = 0
     audit_logs_created: int = 0
     usd_tovars_converted: int = 0
+    usd_rate_fallbacks: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -157,9 +170,19 @@ class _UnitSpec:
 
 
 @dataclass
+class _DeltaItem:
+    product: Product
+    catalog_id: int
+    catalog_title: str
+    qty_display: float = 1.0
+    mark_deleted: bool = False
+    update_storage: bool = False
+
+
+@dataclass
 class _MovementJob:
     date: str
-    priority: int  # 0=ADMISSION, 1=ISSUE, 2=CLIENT_ISSUE
+    priority: int  # 0=ADMISSION, 1=RETURN/MOVEMENT, 2=ISSUE, 3=CLIENT_ISSUE, 4=WRITE_OFF
     sort_key: str
     mtype: int
     map_entity_type: str
@@ -175,6 +198,7 @@ class _MovementJob:
     comment: str = ""
     total_cost: float = 0.0
     unit_specs: List[_UnitSpec] = field(default_factory=list)
+    delta_items: List[_DeltaItem] = field(default_factory=list)
     product_objs: Dict[Tuple[str, int], Product] = field(default_factory=dict)
 
 
@@ -757,6 +781,10 @@ class _LegacyMigrator:
             fallback_worker_id, user_map
         )
 
+        storage_types_by_id: Dict[int, int] = {
+            sid: stype for sid, stype in self.session.exec(select(Storage.id, Storage.type)).all()
+        }
+
         # Попередній кеш клієнтів (StorageType.CLIENT) із цільової БД для швидкої дедуплікації
         existing_clients = self.session.exec(
             select(Storage)
@@ -767,24 +795,69 @@ class _LegacyMigrator:
         for c in existing_clients:
             client_cache[_norm_key(c.title)] = c
             self.storage_titles[c.id] = c.title
+            storage_types_by_id[c.id] = StorageType.CLIENT
 
-        # Попереднє завантаження існуючих серійників цільової БД (для захисту від дублів у «брудній» БД)
+        # Попереднє завантаження існуючих Product і серійників цільової БД (ідемпотентність, дедуп і дельти)
+        migrated_delta_shard_ids: Set[int] = {
+            pid for (etype, _), pid in self.existing_maps.items() if etype == "delta_shard"
+        }
         mapped_product_ids: Set[int] = {
             pid
             for (etype, _), pid in self.existing_maps.items()
-            if etype in ("unit_wh", "unit_tf", "unit_out")
+            if etype in ("unit_wh", "unit_tf", "unit_out", "tovar")
         }
+        existing_products_by_id: Dict[int, Product] = {
+            p.id: p for p in self.session.exec(select(Product)).all()
+        }
+        existing_product_ids_set: Set[int] = set(existing_products_by_id.keys())
         existing_live_serials: Set[str] = set()
-        for pid, sn in self.session.exec(
-            select(Product.id, Product.serial_number).where(Product.is_deleted == False)
-        ).all():
-            if pid not in mapped_product_ids and sn and _is_meaningful_serial(sn):
-                existing_live_serials.add(sn.strip())
+        for pid, p in existing_products_by_id.items():
+            if (
+                not p.is_deleted
+                and pid not in mapped_product_ids
+                and pid not in migrated_delta_shard_ids
+                and p.serial_number
+                and _is_meaningful_serial(p.serial_number)
+            ):
+                existing_live_serials.add(p.serial_number.strip())
 
-        existing_product_ids_set: Set[int] = {
-            r
-            for r in self.session.exec(select(Product.id)).all()
+        serial_to_mapped_pids: Dict[str, Set[int]] = {}
+        for pid in mapped_product_ids:
+            p = existing_products_by_id.get(pid)
+            if p is not None and p.serial_number and _is_meaningful_serial(p.serial_number):
+                serial_to_mapped_pids.setdefault(p.serial_number.strip(), set()).add(pid)
+        mapped_by_unique_serial: Dict[str, Product] = {
+            sn: existing_products_by_id[next(iter(pids))]
+            for sn, pids in serial_to_mapped_pids.items()
+            if len(pids) == 1
         }
+
+        prod_modified_product_ids: Set[int] = set()
+        if mapped_product_ids:
+            migrated_mov_ids: Set[int] = {
+                pid
+                for (etype, _), pid in self.existing_maps.items()
+                if etype in ("mov_adm", "mov_iss", "mov_ci", "mov_ret", "mov_mov", "mov_wo", "mov_id")
+            }
+            mov_links = self.session.exec(
+                select(MovementProducts.id_product, Movement.id)
+                .join(
+                    MovementProductsCatalog,
+                    MovementProductsCatalog.id == MovementProducts.id_movement_product,
+                )
+                .join(Movement, Movement.id == MovementProductsCatalog.id_movement)
+            ).all()
+            for prod_id, mov_id in mov_links:
+                if prod_id in mapped_product_ids and mov_id not in migrated_mov_ids:
+                    prod_modified_product_ids.add(prod_id)
+            for p in existing_products_by_id.values():
+                if (
+                    p.id_parent is not None
+                    and p.id_parent in mapped_product_ids
+                    and p.id not in mapped_product_ids
+                    and p.id not in migrated_delta_shard_ids
+                ):
+                    prod_modified_product_ids.add(p.id_parent)
 
         # Санітайзер та індексація `tovars` + `tovar_templates`
         tpl_raw_by_id = {int(tt["id"]): tt for tt in self.snap.tovar_templates}
@@ -830,12 +903,17 @@ class _LegacyMigrator:
             return orig, round(orig, 2), 0.0, ""
 
         # Індикатори активних серійників для дедуплікації Контуру В (Клієнти)
-        wh_rows = [r for r in self.snap.warehouse_tovars if float(r.get("count") or 0.0) > 0.0]
+        wh_rows = [
+            r
+            for r in self.snap.warehouse_tovars
+            if float(r.get("count") or 0.0) > 0.0 and int(r["tovar_id"]) in tovar_by_id
+        ]
         tf_rows = [
             r
             for r in self.snap.tech_field_tovars
             if int(r.get("status") or 0) == 1
             and float(r.get("count") or 0.0) > 0.0
+            and int(r["tovar_id"]) in tovar_by_id
             and int(tpl_raw_by_id.get(int(tovar_by_id[int(r["tovar_id"])]["tovar_template_id"]), {}).get("input_type") or 0) == 1
         ]
 
@@ -863,6 +941,7 @@ class _LegacyMigrator:
         # Термінальні вибуття (SALE=1, WRITE_OFF=2) з out_tovars
         terminal_by_sn: Dict[str, str] = {}
         terminal_by_tovar: Dict[int, str] = {}
+        terminal_out_rows: List[Dict[str, Any]] = []
         client_serial_rows_all: List[Dict[str, Any]] = []
         for r in self.snap.out_tovars:
             tid = int(r["tovar_id"])
@@ -870,18 +949,19 @@ class _LegacyMigrator:
             if t_dict is None:
                 continue
             tt = tpl_raw_by_id.get(int(t_dict["tovar_template_id"]), {})
-            if int(tt.get("input_type") or 0) != 1:
-                continue
+            is_serial_tpl = int(tt.get("input_type") or 0) == 1
             st_val = int(r.get("status") or 0)
             odt = normalize_iso_date(r.get("date"))
             sn = t_dict["serial_number"]
             if st_val in (1, 2):
-                if _is_meaningful_serial(sn):
-                    if sn not in terminal_by_sn or odt > terminal_by_sn[sn]:
-                        terminal_by_sn[sn] = odt
-                if tid not in terminal_by_tovar or odt > terminal_by_tovar[tid]:
-                    terminal_by_tovar[tid] = odt
-            elif st_val == 3 and (r.get("count") is None or float(r["count"]) > 0.0):
+                terminal_out_rows.append(r)
+                if is_serial_tpl:
+                    if _is_meaningful_serial(sn):
+                        if sn not in terminal_by_sn or odt > terminal_by_sn[sn]:
+                            terminal_by_sn[sn] = odt
+                    if tid not in terminal_by_tovar or odt > terminal_by_tovar[tid]:
+                        terminal_by_tovar[tid] = odt
+            elif is_serial_tpl and st_val == 3 and (r.get("count") is None or float(r["count"]) > 0.0):
                 client_serial_rows_all.append(r)
 
         self.report.contour_c_total_serial_rows = len(client_serial_rows_all)
@@ -924,14 +1004,73 @@ class _LegacyMigrator:
         self.report.contour_b_candidates = len(tf_rows)
         self.report.contour_c_candidates = len(client_rows)
 
-        # Збір усіх одиниць до перенесення (із захистом від колізій із цільовою БД та ідемпотентністю)
+        # Збір нових одиниць до перенесення + дельта-переходи для вже перенесених одиниць
         unit_specs: List[_UnitSpec] = []
+        delta_job_buckets: Dict[Tuple[Any, ...], _MovementJob] = {}
+        handled_existing_pids: Set[int] = set()
 
-        def _should_skip_unit(map_type: str, row_id: int, sn: str, contour: str, tpl_name: str) -> bool:
+        def _find_existing_product(
+            map_type: str, row_id: int, tid: int, sn: str, *, is_uniq: bool
+        ) -> Optional[Product]:
             mapped_pid = self.existing_maps.get((map_type, str(row_id)))
-            if mapped_pid is not None and mapped_pid in existing_product_ids_set:
-                self.report.skipped_already_mapped += 1
-                return True
+            if mapped_pid is not None and mapped_pid in existing_products_by_id:
+                return existing_products_by_id[mapped_pid]
+            if is_uniq:
+                tovar_pid = self.existing_maps.get(("tovar", str(tid)))
+                if tovar_pid is not None and tovar_pid in existing_products_by_id:
+                    return existing_products_by_id[tovar_pid]
+                if _is_meaningful_serial(sn):
+                    prod_by_sn = mapped_by_unique_serial.get(sn.strip())
+                    if prod_by_sn is not None:
+                        return prod_by_sn
+            return None
+
+        def _add_delta_job_item(
+            *,
+            date: str,
+            priority: int,
+            mtype: int,
+            map_entity_type: str,
+            src_id: Optional[int],
+            dst_id: Optional[int],
+            recipient_id: Optional[int] = None,
+            contract_number: str = "",
+            installation_address: str = "",
+            comment: str,
+            item: _DeltaItem,
+        ) -> None:
+            bucket_key = (
+                date,
+                priority,
+                mtype,
+                src_id,
+                dst_id,
+                recipient_id,
+                contract_number,
+                installation_address,
+                comment,
+            )
+            job = delta_job_buckets.get(bucket_key)
+            if job is None:
+                job_key = f"{date}:{mtype}:{src_id}:{dst_id}:{recipient_id or 0}:{item.product.id}"
+                job = _MovementJob(
+                    date=date,
+                    priority=priority,
+                    sort_key=job_key,
+                    mtype=mtype,
+                    map_entity_type=map_entity_type,
+                    map_key=job_key,
+                    storage_src_id=src_id,
+                    storage_dst_id=dst_id,
+                    recipient_id=recipient_id,
+                    contract_number=contract_number,
+                    installation_address=installation_address,
+                    comment=comment,
+                )
+                delta_job_buckets[bucket_key] = job
+            job.delta_items.append(item)
+
+        def _has_serial_collision(sn: str, contour: str, row_id: int, tpl_name: str) -> bool:
             if _is_meaningful_serial(sn) and sn in existing_live_serials:
                 self.report.skipped_existing_serials.append(
                     {
@@ -951,14 +1090,127 @@ class _LegacyMigrator:
             t_dict = tovar_by_id[tid]
             cat_obj = tpl_map[int(t_dict["tovar_template_id"])]
             sn = t_dict["serial_number"]
-            if _should_skip_unit("unit_wh", rid, sn, "A", cat_obj.title):
-                continue
-
-            orig_p, uah_p, drate, rdate = _build_price_info(t_dict)
             raw_wid = r.get("warehouse_id")
             wh_id = wh_map.get(int(raw_wid)) if raw_wid is not None else default_wh_id
             if wh_id is None:
                 wh_id = default_wh_id
+
+            existing_p = _find_existing_product("unit_wh", rid, tid, sn, is_uniq=bool(cat_obj.uniq))
+            if existing_p is not None:
+                if existing_p.id in handled_existing_pids:
+                    self.report.skipped_already_mapped += 1
+                    continue
+                handled_existing_pids.add(existing_p.id)
+                self._record_map("unit_wh", str(rid), existing_p.id, details=f"A:{cat_obj.id}")
+                if cat_obj.uniq:
+                    self._record_map("tovar", str(tid), existing_p.id, details=f"A:{cat_obj.id}")
+                if existing_p.id in prod_modified_product_ids or existing_p.is_deleted:
+                    self.report.skipped_prod_modified_units += 1
+                    continue
+
+                ev_date = max(
+                    normalize_iso_date(r.get("updated_at") or r.get("date")),
+                    normalize_iso_date(t_dict.get("date")),
+                )
+                relocated = False
+                bulk_adjusted = False
+                if existing_p.id_storage != wh_id:
+                    src_type = storage_types_by_id.get(existing_p.id_storage)
+                    if src_type in (
+                        StorageType.TECHNICAL_SITE,
+                        StorageType.CLIENT,
+                        StorageType.DEPARTMENT,
+                    ):
+                        _add_delta_job_item(
+                            date=ev_date,
+                            priority=1,
+                            mtype=MovementsType.RETURN,
+                            map_entity_type="mov_ret",
+                            src_id=existing_p.id_storage,
+                            dst_id=wh_id,
+                            comment="Дельта-міграція: повернення ТМЦ на склад.",
+                            item=_DeltaItem(
+                                product=existing_p,
+                                catalog_id=existing_p.id_product_catalog,
+                                catalog_title=cat_obj.title,
+                                update_storage=True,
+                            ),
+                        )
+                    else:
+                        _add_delta_job_item(
+                            date=ev_date,
+                            priority=1,
+                            mtype=MovementsType.MOVEMENT,
+                            map_entity_type="mov_mov",
+                            src_id=existing_p.id_storage,
+                            dst_id=wh_id,
+                            comment="Дельта-міграція: переміщення ТМЦ між складами.",
+                            item=_DeltaItem(
+                                product=existing_p,
+                                catalog_id=existing_p.id_product_catalog,
+                                catalog_title=cat_obj.title,
+                                update_storage=True,
+                            ),
+                        )
+                    self.report.delta_relocated += 1
+                    relocated = True
+
+                if cat_obj.divisible and cat_obj.no_fixed_capacity:
+                    cur_qty = round(float(existing_p.count or 0.0), 6)
+                    new_qty = round(float(r["count"]), 6)
+                    if 0 < new_qty < cur_qty - 1e-6:
+                        delta_qty = round(cur_qty - new_qty, 6)
+                        shard = Product(
+                            serial_number=existing_p.serial_number,
+                            id_product_catalog=existing_p.id_product_catalog,
+                            id_storage=wh_id,
+                            id_owner=existing_p.id_owner,
+                            id_parent=existing_p.id,
+                            count=delta_qty,
+                            is_deleted=True,
+                            excluded_from_accounting=True,
+                            price=None,
+                        )
+                        existing_p.count = new_qty
+                        self.session.add(existing_p)
+                        self.session.add(shard)
+                        self.session.flush()
+                        self._record_map(
+                            "delta_shard",
+                            str(shard.id),
+                            shard.id,
+                            details=f"split:{existing_p.id}",
+                        )
+                        _add_delta_job_item(
+                            date=ev_date,
+                            priority=4,
+                            mtype=MovementsType.WRITE_OFF,
+                            map_entity_type="mov_wo",
+                            src_id=wh_id,
+                            dst_id=None,
+                            comment=(
+                                f"Дельта-міграція: часткове витрачання партії "
+                                f"(-{format_amount(delta_qty)} {cat_obj.unit})."
+                            ),
+                            item=_DeltaItem(
+                                product=shard,
+                                catalog_id=existing_p.id_product_catalog,
+                                catalog_title=cat_obj.title,
+                                qty_display=delta_qty,
+                                mark_deleted=True,
+                            ),
+                        )
+                        self.report.delta_bulk_adjusted += 1
+                        bulk_adjusted = True
+
+                if not relocated and not bulk_adjusted:
+                    self.report.skipped_already_mapped += 1
+                continue
+
+            if _has_serial_collision(sn, "A", rid, cat_obj.title):
+                continue
+
+            orig_p, uah_p, drate, rdate = _build_price_info(t_dict)
             raw_sup_id = t_dict.get("supplier_id")
             sup_id = sup_map.get(int(raw_sup_id), fallback_sup_id) if raw_sup_id is not None else fallback_sup_id
 
@@ -1004,21 +1256,90 @@ class _LegacyMigrator:
             t_dict = tovar_by_id[tid]
             cat_obj = tpl_map[int(t_dict["tovar_template_id"])]
             sn = t_dict["serial_number"]
-            if _should_skip_unit("unit_tf", rid, sn, "B", cat_obj.title):
-                continue
-
-            orig_p, uah_p, drate, rdate = _build_price_info(t_dict)
             raw_tf_id = r.get("tech_field_id")
             tf_id = tf_map.get(int(raw_tf_id)) if raw_tf_id is not None else None
             if tf_id is None:
                 tf_id = fallback_tf_id
                 self.report.orphan_tech_field_rows += 1
-            raw_sup_id = t_dict.get("supplier_id")
-            sup_id = sup_map.get(int(raw_sup_id), fallback_sup_id) if raw_sup_id is not None else fallback_sup_id
             raw_rp_id = r.get("responsible_person_id")
             rec_id = rp_map.get(int(raw_rp_id), fallback_worker_id) if raw_rp_id is not None else fallback_worker_id
             tdate = normalize_iso_date(t_dict.get("date"))
             idate = max(normalize_iso_date(r.get("date"), tdate), tdate)
+
+            existing_p = _find_existing_product("unit_tf", rid, tid, sn, is_uniq=True)
+            if existing_p is not None:
+                if existing_p.id in handled_existing_pids:
+                    self.report.skipped_already_mapped += 1
+                    continue
+                handled_existing_pids.add(existing_p.id)
+                self._record_map("unit_tf", str(rid), existing_p.id, details=f"B:{cat_obj.id}")
+                self._record_map("tovar", str(tid), existing_p.id, details=f"B:{cat_obj.id}")
+                if existing_p.id in prod_modified_product_ids or existing_p.is_deleted:
+                    self.report.skipped_prod_modified_units += 1
+                    continue
+                if existing_p.id_storage == tf_id:
+                    self.report.skipped_already_mapped += 1
+                    continue
+
+                src_type = storage_types_by_id.get(existing_p.id_storage)
+                if src_type == StorageType.WAREHOUSE:
+                    _add_delta_job_item(
+                        date=idate,
+                        priority=2,
+                        mtype=MovementsType.ISSUE,
+                        map_entity_type="mov_iss",
+                        src_id=existing_p.id_storage,
+                        dst_id=tf_id,
+                        recipient_id=rec_id,
+                        comment="Дельта-міграція: видача ТМЦ на техплощадку.",
+                        item=_DeltaItem(
+                            product=existing_p,
+                            catalog_id=existing_p.id_product_catalog,
+                            catalog_title=cat_obj.title,
+                            update_storage=True,
+                        ),
+                    )
+                else:
+                    _add_delta_job_item(
+                        date=idate,
+                        priority=1,
+                        mtype=MovementsType.RETURN,
+                        map_entity_type="mov_ret",
+                        src_id=existing_p.id_storage,
+                        dst_id=default_wh_id,
+                        comment="Дельта-міграція: повернення ТМЦ на склад перед перевидачею.",
+                        item=_DeltaItem(
+                            product=existing_p,
+                            catalog_id=existing_p.id_product_catalog,
+                            catalog_title=cat_obj.title,
+                            update_storage=True,
+                        ),
+                    )
+                    _add_delta_job_item(
+                        date=idate,
+                        priority=2,
+                        mtype=MovementsType.ISSUE,
+                        map_entity_type="mov_iss",
+                        src_id=default_wh_id,
+                        dst_id=tf_id,
+                        recipient_id=rec_id,
+                        comment="Дельта-міграція: видача ТМЦ на техплощадку.",
+                        item=_DeltaItem(
+                            product=existing_p,
+                            catalog_id=existing_p.id_product_catalog,
+                            catalog_title=cat_obj.title,
+                            update_storage=True,
+                        ),
+                    )
+                self.report.delta_relocated += 1
+                continue
+
+            if _has_serial_collision(sn, "B", rid, cat_obj.title):
+                continue
+
+            orig_p, uah_p, drate, rdate = _build_price_info(t_dict)
+            raw_sup_id = t_dict.get("supplier_id")
+            sup_id = sup_map.get(int(raw_sup_id), fallback_sup_id) if raw_sup_id is not None else fallback_sup_id
 
             unit_specs.append(
                 _UnitSpec(
@@ -1059,19 +1380,95 @@ class _LegacyMigrator:
             t_dict = tovar_by_id[tid]
             cat_obj = tpl_map[int(t_dict["tovar_template_id"])]
             sn = t_dict["serial_number"]
-            if _should_skip_unit("unit_out", rid, sn, "C", cat_obj.title):
+            client_st_id = self._get_or_create_client(
+                r.get("client_name"), r.get("address"), fallback_worker_id, client_cache
+            )
+            storage_types_by_id[client_st_id] = StorageType.CLIENT
+            raw_uid = r.get("user_id")
+            rec_id = user_map.get(int(raw_uid), fallback_worker_id) if raw_uid is not None else fallback_worker_id
+            tdate = normalize_iso_date(t_dict.get("date"))
+            odate = max(normalize_iso_date(r.get("date"), tdate), tdate)
+            contract_num = _norm_ws(r.get("agreement_number"))
+            inst_addr = _norm_ws(r.get("address"))
+
+            existing_p = _find_existing_product("unit_out", rid, tid, sn, is_uniq=True)
+            if existing_p is not None:
+                if existing_p.id in handled_existing_pids:
+                    self.report.skipped_already_mapped += 1
+                    continue
+                handled_existing_pids.add(existing_p.id)
+                self._record_map("unit_out", str(rid), existing_p.id, details=f"C:{cat_obj.id}")
+                self._record_map("tovar", str(tid), existing_p.id, details=f"C:{cat_obj.id}")
+                if existing_p.id in prod_modified_product_ids or existing_p.is_deleted:
+                    self.report.skipped_prod_modified_units += 1
+                    continue
+                if existing_p.id_storage == client_st_id:
+                    self.report.skipped_already_mapped += 1
+                    continue
+
+                src_type = storage_types_by_id.get(existing_p.id_storage)
+                if src_type == StorageType.WAREHOUSE:
+                    _add_delta_job_item(
+                        date=odate,
+                        priority=3,
+                        mtype=MovementsType.CLIENT_ISSUE,
+                        map_entity_type="mov_ci",
+                        src_id=existing_p.id_storage,
+                        dst_id=client_st_id,
+                        recipient_id=rec_id,
+                        contract_number=contract_num,
+                        installation_address=inst_addr,
+                        comment="Дельта-міграція: видача обладнання клієнту.",
+                        item=_DeltaItem(
+                            product=existing_p,
+                            catalog_id=existing_p.id_product_catalog,
+                            catalog_title=cat_obj.title,
+                            update_storage=True,
+                        ),
+                    )
+                else:
+                    _add_delta_job_item(
+                        date=odate,
+                        priority=1,
+                        mtype=MovementsType.RETURN,
+                        map_entity_type="mov_ret",
+                        src_id=existing_p.id_storage,
+                        dst_id=default_wh_id,
+                        comment="Дельта-міграція: повернення ТМЦ на склад перед передачею клієнту.",
+                        item=_DeltaItem(
+                            product=existing_p,
+                            catalog_id=existing_p.id_product_catalog,
+                            catalog_title=cat_obj.title,
+                            update_storage=True,
+                        ),
+                    )
+                    _add_delta_job_item(
+                        date=odate,
+                        priority=3,
+                        mtype=MovementsType.CLIENT_ISSUE,
+                        map_entity_type="mov_ci",
+                        src_id=default_wh_id,
+                        dst_id=client_st_id,
+                        recipient_id=rec_id,
+                        contract_number=contract_num,
+                        installation_address=inst_addr,
+                        comment="Дельта-міграція: видача обладнання клієнту.",
+                        item=_DeltaItem(
+                            product=existing_p,
+                            catalog_id=existing_p.id_product_catalog,
+                            catalog_title=cat_obj.title,
+                            update_storage=True,
+                        ),
+                    )
+                self.report.delta_relocated += 1
+                continue
+
+            if _has_serial_collision(sn, "C", rid, cat_obj.title):
                 continue
 
             orig_p, uah_p, drate, rdate = _build_price_info(t_dict)
             raw_sup_id = t_dict.get("supplier_id")
             sup_id = sup_map.get(int(raw_sup_id), fallback_sup_id) if raw_sup_id is not None else fallback_sup_id
-            client_st_id = self._get_or_create_client(
-                r.get("client_name"), r.get("address"), fallback_worker_id, client_cache
-            )
-            raw_uid = r.get("user_id")
-            rec_id = user_map.get(int(raw_uid), fallback_worker_id) if raw_uid is not None else fallback_worker_id
-            tdate = normalize_iso_date(t_dict.get("date"))
-            odate = max(normalize_iso_date(r.get("date"), tdate), tdate)
 
             unit_specs.append(
                 _UnitSpec(
@@ -1099,13 +1496,130 @@ class _LegacyMigrator:
                     target_storage_id=client_st_id,
                     issue_date=odate,
                     recipient_worker_id=rec_id,
-                    contract_number=_norm_ws(r.get("agreement_number")),
-                    installation_address=_norm_ws(r.get("address")),
+                    contract_number=contract_num,
+                    installation_address=inst_addr,
                     remark=_norm_ws(r.get("remark") or t_dict.get("remark")),
                     sanitized_note=sanitized_notes.get(tid, ""),
                 )
             )
             self.report.contour_c_migrated += 1
+
+        # Г. Термінальні вибуття для раніше перенесених позицій, які зникли з активних контурів
+        if mapped_product_ids:
+            terminal_out_sorted = sorted(
+                terminal_out_rows,
+                key=lambda r: (normalize_iso_date(r.get("date")), int(r["id"])),
+                reverse=True,
+            )
+            for r in terminal_out_sorted:
+                rid = int(r["id"])
+                tid = int(r["tovar_id"])
+                t_dict = tovar_by_id.get(tid)
+                if t_dict is None:
+                    continue
+                tt = tpl_raw_by_id.get(int(t_dict["tovar_template_id"]), {})
+                is_uniq = int(tt.get("input_type") or 0) == 1
+                sn = t_dict["serial_number"]
+                existing_p = _find_existing_product("unit_out", rid, tid, sn, is_uniq=is_uniq)
+                if existing_p is None or existing_p.is_deleted or existing_p.id in handled_existing_pids:
+                    continue
+                if existing_p.id in prod_modified_product_ids:
+                    handled_existing_pids.add(existing_p.id)
+                    self.report.skipped_prod_modified_units += 1
+                    continue
+                handled_existing_pids.add(existing_p.id)
+                odt = normalize_iso_date(r.get("date"))
+                cat_title = self.catalog_titles.get(
+                    existing_p.id_product_catalog, str(existing_p.id_product_catalog)
+                )
+                src_type = storage_types_by_id.get(existing_p.id_storage)
+                wo_wh_id = existing_p.id_storage if src_type == StorageType.WAREHOUSE else default_wh_id
+                if src_type != StorageType.WAREHOUSE:
+                    _add_delta_job_item(
+                        date=odt,
+                        priority=1,
+                        mtype=MovementsType.RETURN,
+                        map_entity_type="mov_ret",
+                        src_id=existing_p.id_storage,
+                        dst_id=wo_wh_id,
+                        comment="Дельта-міграція: повернення на склад для списання.",
+                        item=_DeltaItem(
+                            product=existing_p,
+                            catalog_id=existing_p.id_product_catalog,
+                            catalog_title=cat_title,
+                            update_storage=True,
+                        ),
+                    )
+                reason = "продаж" if int(r.get("status") or 0) == 1 else "списання"
+                _add_delta_job_item(
+                    date=odt,
+                    priority=4,
+                    mtype=MovementsType.WRITE_OFF,
+                    map_entity_type="mov_wo",
+                    src_id=wo_wh_id,
+                    dst_id=None,
+                    comment=f"Дельта-міграція: вибуття ({reason}) у старому складі.",
+                    item=_DeltaItem(
+                        product=existing_p,
+                        catalog_id=existing_p.id_product_catalog,
+                        catalog_title=cat_title,
+                        mark_deleted=True,
+                    ),
+                )
+                self.report.delta_written_off += 1
+
+            for r in self.snap.warehouse_tovars:
+                if float(r.get("count") or 0.0) > 0.0:
+                    continue
+                rid = int(r["id"])
+                mapped_pid = self.existing_maps.get(("unit_wh", str(rid)))
+                if mapped_pid is None:
+                    continue
+                existing_p = existing_products_by_id.get(mapped_pid)
+                if existing_p is None or existing_p.is_deleted or existing_p.id in handled_existing_pids:
+                    continue
+                handled_existing_pids.add(existing_p.id)
+                if existing_p.id in prod_modified_product_ids:
+                    self.report.skipped_prod_modified_units += 1
+                    continue
+                wdate = normalize_iso_date(r.get("updated_at") or r.get("date"))
+                cat_title = self.catalog_titles.get(
+                    existing_p.id_product_catalog, str(existing_p.id_product_catalog)
+                )
+                src_type = storage_types_by_id.get(existing_p.id_storage)
+                wo_wh_id = existing_p.id_storage if src_type == StorageType.WAREHOUSE else default_wh_id
+                if src_type != StorageType.WAREHOUSE:
+                    _add_delta_job_item(
+                        date=wdate,
+                        priority=1,
+                        mtype=MovementsType.RETURN,
+                        map_entity_type="mov_ret",
+                        src_id=existing_p.id_storage,
+                        dst_id=wo_wh_id,
+                        comment="Дельта-міграція: повернення на склад для списання.",
+                        item=_DeltaItem(
+                            product=existing_p,
+                            catalog_id=existing_p.id_product_catalog,
+                            catalog_title=cat_title,
+                            update_storage=True,
+                        ),
+                    )
+                _add_delta_job_item(
+                    date=wdate,
+                    priority=4,
+                    mtype=MovementsType.WRITE_OFF,
+                    map_entity_type="mov_wo",
+                    src_id=wo_wh_id,
+                    dst_id=None,
+                    comment="Дельта-міграція: нульовий залишок позиції на складі.",
+                    item=_DeltaItem(
+                        product=existing_p,
+                        catalog_id=existing_p.id_product_catalog,
+                        catalog_title=cat_title,
+                        mark_deleted=True,
+                    ),
+                )
+                self.report.delta_written_off += 1
 
         # Формуємо об'єкти Product (спочатку лежать на складі або фінальному місці — ми оновлюємо id_storage при виконанні рухів у хронологічному порядку)
         product_by_unit_key: Dict[Tuple[str, int], Product] = {}
@@ -1132,6 +1646,13 @@ class _LegacyMigrator:
                 p.id,
                 details=f"{u.contour}:{u.catalog_id}",
             )
+            if u.catalog_uniq:
+                self._record_map(
+                    "tovar",
+                    str(u.tovar_id),
+                    p.id,
+                    details=f"{u.contour}:{u.catalog_id}",
+                )
 
         # Групування рухів
         jobs: List[_MovementJob] = []
@@ -1214,7 +1735,7 @@ class _LegacyMigrator:
             jobs.append(
                 _MovementJob(
                     date=idate,
-                    priority=1,
+                    priority=2,
                     sort_key=key_str,
                     mtype=MovementsType.ISSUE,
                     map_entity_type="mov_iss",
@@ -1248,7 +1769,7 @@ class _LegacyMigrator:
             jobs.append(
                 _MovementJob(
                     date=odate,
-                    priority=2,
+                    priority=3,
                     sort_key=key_str,
                     mtype=MovementsType.CLIENT_ISSUE,
                     map_entity_type="mov_ci",
@@ -1263,7 +1784,10 @@ class _LegacyMigrator:
                 )
             )
 
-        # Хронологічне сортування (найстаріші рухи отримують менший id, всередині дати: ADMISSION -> ISSUE -> CLIENT_ISSUE)
+        # 4) Дельта-рухи (RETURN, MOVEMENT, ISSUE, CLIENT_ISSUE, WRITE_OFF для вже існуючих Product)
+        jobs.extend(delta_job_buckets.values())
+
+        # Хронологічне сортування (найстаріші рухи отримують менший id; усередині дати: ADMISSION -> RETURN/MOVEMENT -> ISSUE -> CLIENT_ISSUE -> WRITE_OFF)
         jobs.sort(key=lambda j: (j.date, j.priority, j.sort_key))
 
         # Створення рухів батчами
@@ -1274,9 +1798,6 @@ class _LegacyMigrator:
             total_cost = 0.0
 
             if job.mtype == MovementsType.ADMISSION:
-                # Групування позицій усередині ADMISSION:
-                # - серійні: по (catalog_id, unit_price_uah) -> count=len, price=unit_price_uah
-                # - без фіксованої ємності (партії/кабель): 1 рядок MPC на партію, price = round(qty * unit_price_uah, 2)
                 serial_buckets: Dict[Tuple[int, float], List[_UnitSpec]] = {}
                 bulk_lots: List[_UnitSpec] = []
                 for u in job.unit_specs:
@@ -1321,12 +1842,14 @@ class _LegacyMigrator:
                         )
                     )
             else:
-                # ISSUE / CLIENT_ISSUE: групування по catalog_id
-                by_cat: Dict[int, List[_UnitSpec]] = {}
+                by_cat_prods: Dict[int, List[Product]] = {}
                 for u in job.unit_specs:
-                    by_cat.setdefault(u.catalog_id, []).append(u)
-                for cid, grp in by_cat.items():
-                    prods = [product_by_unit_key[(u.map_entity_type, u.legacy_row_id)] for u in grp]
+                    by_cat_prods.setdefault(u.catalog_id, []).append(
+                        product_by_unit_key[(u.map_entity_type, u.legacy_row_id)]
+                    )
+                for item in job.delta_items:
+                    by_cat_prods.setdefault(item.catalog_id, []).append(item.product)
+                for cid, prods in by_cat_prods.items():
                     pos_list.append(
                         MovementProductsCatalog(
                             id_product_catalog=cid,
@@ -1350,13 +1873,26 @@ class _LegacyMigrator:
                 id_incoming_storage=job.storage_src_id,
                 id_destination_storage=job.storage_dst_id,
                 id_incoming_owner=owner_id if job.storage_src_id is not None else None,
-                id_destination_owner=owner_id,
+                id_destination_owner=owner_id if job.storage_dst_id is not None else None,
                 date=job.date,
                 comment=job.comment,
                 status=MovementsStatus.CLOSED,
                 total_cost=total_cost,
                 products_catalog=pos_list,
             )
+
+            def _apply_product_updates() -> None:
+                for u in job.unit_specs:
+                    p = product_by_unit_key[(u.map_entity_type, u.legacy_row_id)]
+                    if job.storage_dst_id is not None:
+                        p.id_storage = job.storage_dst_id
+                    self.session.add(p)
+                for item in job.delta_items:
+                    if item.update_storage and job.storage_dst_id is not None:
+                        item.product.id_storage = job.storage_dst_id
+                    if item.mark_deleted:
+                        item.product.is_deleted = True
+                    self.session.add(item.product)
 
             if job.mtype == MovementsType.ADMISSION:
                 child = Admission(
@@ -1410,6 +1946,7 @@ class _LegacyMigrator:
                     act.fields["dollar_rate"] = FieldChange(new=str(job.dollar_rate))
                 self._queue_audit(act, child.id)
                 self._record_map(job.map_entity_type, job.map_key[:191], child.id)
+                self._record_map("mov_id", str(child.id), child.id)
 
             elif job.mtype == MovementsType.ISSUE:
                 child = Issue(
@@ -1419,11 +1956,7 @@ class _LegacyMigrator:
                 self.session.add(child)
                 self.session.flush()
                 self.report.issues_created += 1
-
-                for u in job.unit_specs:
-                    p = product_by_unit_key[(u.map_entity_type, u.legacy_row_id)]
-                    p.id_storage = job.storage_dst_id
-                    self.session.add(p)
+                _apply_product_updates()
 
                 act = IssueCreated(
                     summary=AUDIT_SUMMARY_AUTO_MIGRATION,
@@ -1442,8 +1975,9 @@ class _LegacyMigrator:
                 act.fields["status"] = FieldChange(new=movements_status_list[MovementsStatus.CLOSED])
                 self._queue_audit(act, child.id)
                 self._record_map(job.map_entity_type, job.map_key[:191], child.id)
+                self._record_map("mov_id", str(child.id), child.id)
 
-            else:
+            elif job.mtype == MovementsType.CLIENT_ISSUE:
                 child = ClientIssue(
                     id_recipient=job.recipient_id,
                     contract_number=job.contract_number,
@@ -1453,11 +1987,7 @@ class _LegacyMigrator:
                 self.session.add(child)
                 self.session.flush()
                 self.report.client_issues_created += 1
-
-                for u in job.unit_specs:
-                    p = product_by_unit_key[(u.map_entity_type, u.legacy_row_id)]
-                    p.id_storage = job.storage_dst_id
-                    self.session.add(p)
+                _apply_product_updates()
 
                 act = ClientIssueCreated(
                     summary=AUDIT_SUMMARY_AUTO_MIGRATION,
@@ -1480,12 +2010,42 @@ class _LegacyMigrator:
                 act.fields["status"] = FieldChange(new=movements_status_list[MovementsStatus.CLOSED])
                 self._queue_audit(act, child.id)
                 self._record_map(job.map_entity_type, job.map_key[:191], child.id)
+                self._record_map("mov_id", str(child.id), child.id)
+
+            else:
+                # RETURN / MOVEMENT / WRITE_OFF: базовий Movement без окремої дочірньої таблиці
+                self.session.add(movement)
+                self.session.flush()
+                _apply_product_updates()
+
+                if job.mtype == MovementsType.RETURN:
+                    act = ReturnCreated(summary=AUDIT_SUMMARY_AUTO_MIGRATION, lines=pos_audit_lines)
+                elif job.mtype == MovementsType.MOVEMENT:
+                    act = TransferCreated(summary=AUDIT_SUMMARY_AUTO_MIGRATION, lines=pos_audit_lines)
+                else:
+                    act = WriteOffCreated(summary=AUDIT_SUMMARY_AUTO_MIGRATION, lines=pos_audit_lines)
+
+                if job.storage_src_id is not None:
+                    act.fields["id_incoming_storage"] = FieldChange(
+                        new=self.storage_titles.get(job.storage_src_id, str(job.storage_src_id))
+                    )
+                if job.storage_dst_id is not None:
+                    act.fields["id_destination_storage"] = FieldChange(
+                        new=self.storage_titles.get(job.storage_dst_id, str(job.storage_dst_id))
+                    )
+                act.fields["date"] = FieldChange(new=job.date)
+                act.fields["comment"] = FieldChange(new=job.comment)
+                act.fields["status"] = FieldChange(new=movements_status_list[MovementsStatus.CLOSED])
+                self._queue_audit(act, movement.id)
+                self._record_map(job.map_entity_type, job.map_key[:191], movement.id)
+                self._record_map("mov_id", str(movement.id), movement.id)
 
         if self.pending_maps:
             self.session.add_all(self.pending_maps)
         if self.pending_audits:
             self.session.add_all(self.pending_audits)
             self.report.audit_logs_created = len(self.pending_audits)
+        self.report.usd_rate_fallbacks = list(self.rates.fallback_warnings)
         self.session.flush()
         return self.report
 

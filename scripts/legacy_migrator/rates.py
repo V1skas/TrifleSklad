@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import urllib.request
 from bisect import bisect_right
+from datetime import date
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 DEFAULT_RATES_FILE = Path(__file__).resolve().with_name("nbu_usd_rates.json")
 
@@ -42,13 +43,19 @@ class NbuRatesProvider:
         *,
         allow_network: bool = True,
         timeout_seconds: float = 4.0,
+        manual_rates: Optional[Dict[str, float]] = None,
     ) -> None:
         self.rates_path = rates_path
         self.allow_network = allow_network
         self.timeout_seconds = timeout_seconds
+        self._manual_rates: Dict[str, float] = {
+            normalize_iso_date(k): float(v) for k, v in (manual_rates or {}).items()
+        }
         self._rates: Dict[str, float] = {}
         self._sorted_dates: list[str] = []
         self._runtime_cache: Dict[str, Tuple[float, str]] = {}
+        self.fallback_warnings: List[Dict[str, Any]] = []
+        self._warned_dates: set[str] = set()
         self._load()
 
     def _load(self) -> None:
@@ -82,6 +89,11 @@ class NbuRatesProvider:
         if iso_date in self._runtime_cache:
             return self._runtime_cache[iso_date]
 
+        if iso_date in self._manual_rates:
+            res = (self._manual_rates[iso_date], iso_date)
+            self._runtime_cache[iso_date] = res
+            return res
+
         if iso_date in self._rates:
             res = (self._rates[iso_date], iso_date)
             self._runtime_cache[iso_date] = res
@@ -100,6 +112,21 @@ class NbuRatesProvider:
 
         idx = bisect_right(self._sorted_dates, iso_date) - 1
         fallback_date = self._sorted_dates[max(0, idx)]
-        res = (self._rates[fallback_date], fallback_date)
+        rate = self._rates[fallback_date]
+        try:
+            gap_days = abs((date.fromisoformat(iso_date) - date.fromisoformat(fallback_date)).days)
+        except ValueError:
+            gap_days = 999
+        if gap_days > 4 and iso_date not in self._warned_dates:
+            self._warned_dates.add(iso_date)
+            self.fallback_warnings.append(
+                {
+                    "requested_date": iso_date,
+                    "fallback_date": fallback_date,
+                    "rate": rate,
+                    "gap_days": gap_days,
+                }
+            )
+        res = (rate, fallback_date)
         self._runtime_cache[iso_date] = res
         return res
