@@ -79,7 +79,7 @@ def _parse_optional_fk(value: str) -> Optional[int]:
         return None
 
 
-class _PostingLookupsMixin:
+class _PostingLookupsMixin(rx.State, mixin=True):
     """Спільне завантаження довідників, обчислення ПДВ/разом та керування рядками
     для AddPostingState та EditPostingState."""
 
