@@ -152,32 +152,63 @@ class OwnerDao:
         }
 
     @staticmethod
-    def get_owner_storage_breakdown(session: Session, owner_id: int) -> List[Tuple]:
-        return list(
-            session.exec(
-                select(
-                    Storage.id,
-                    Storage.title,
-                    Storage.type,
-                    func.count(Product.id),
-                    func.sum(case((Product.excluded_from_accounting == True, 1), else_=0)),
-                )
-                .join(Storage, Storage.id == Product.id_storage)
-                .where(Product.id_owner == owner_id)
-                .where(Product.is_deleted == False)
-                .group_by(Storage.id, Storage.title, Storage.type)
-                .order_by(func.lower(Storage.title).asc())
-            ).all()
+    def get_owner_storage_breakdown(
+        session: Session,
+        owner_id: int,
+        *,
+        storage_types: Optional[Sequence[int]] = None,
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
+    ) -> List[Tuple]:
+        if storage_types is not None and len(storage_types) == 0:
+            return []
+
+        units_expr = func.count(Product.id)
+        excl_expr = func.sum(case((Product.excluded_from_accounting == True, 1), else_=0))
+
+        statement = (
+            select(
+                Storage.id,
+                Storage.title,
+                Storage.type,
+                units_expr,
+                excl_expr,
+            )
+            .join(Storage, Storage.id == Product.id_storage)
+            .where(Product.id_owner == owner_id)
+            .where(Product.is_deleted == False)
         )
+        if storage_types is not None:
+            statement = statement.where(Storage.type.in_(list(storage_types)))
+
+        statement = statement.group_by(Storage.id, Storage.title, Storage.type)
+        col_map = {
+            "storage_title": func.lower(Storage.title),
+            "storage_type": Storage.type,
+            "units_count": units_expr,
+            "excluded_count": excl_expr,
+        }
+        statement = apply_sort_specs(
+            statement,
+            sort_specs,
+            col_map,
+            (func.lower(Storage.title).asc(), Storage.id.asc()),
+        )
+        return list(session.exec(statement).all())
 
     @staticmethod
     def get_owner_units(
         session: Session,
         owner_id: int,
+        *,
+        storage_types: Optional[Sequence[int]] = None,
         search: Optional[str] = None,
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[Product], bool]:
+        if storage_types is not None and len(storage_types) == 0:
+            return [], False
+
         statement = (
             select(Product)
             .join(ProductCatalog, ProductCatalog.id == Product.id_product_catalog)
@@ -190,6 +221,8 @@ class OwnerDao:
             .where(Product.id_owner == owner_id)
             .where(Product.is_deleted == False)
         )
+        if storage_types is not None:
+            statement = statement.where(Storage.type.in_(list(storage_types)))
         term = normalize_search(search)
         if term:
             statement = statement.where(
@@ -199,7 +232,20 @@ class OwnerDao:
                     like_ci(Storage.title, term),
                 )
             )
-        statement = statement.order_by(func.lower(ProductCatalog.title).asc(), Product.id.desc())
+        col_map = {
+            "id": Product.id,
+            "title": func.lower(ProductCatalog.title),
+            "serial_number": func.lower(func.coalesce(Product.serial_number, "")),
+            "count": Product.count,
+            "storage": func.lower(Storage.title),
+            "excluded": Product.excluded_from_accounting,
+        }
+        statement = apply_sort_specs(
+            statement,
+            sort_specs,
+            col_map,
+            (func.lower(ProductCatalog.title).asc(), Product.id.desc()),
+        )
         rows = list(session.exec(statement.offset(offset).limit(limit + 1)).unique().all())
         has_more = len(rows) > limit
         return rows[:limit], has_more

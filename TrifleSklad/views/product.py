@@ -913,44 +913,61 @@ def _view_movement_row(row: CatalogMovementRow) -> rx.Component:
 
 def view_page_content() -> rx.Component:
     stat_strip = catalog_ui.summary_stat_strip(
-        catalog_ui.stat_card("Загальний залишок", ViewProductsState.stat_stock_label, icon_name="boxes"),
-        catalog_ui.stat_card("Фізичних одиниць", ViewProductsState.stat_units_count.to_string(), icon_name="layers"),
-        catalog_ui.stat_card("Місць зберігання", ViewProductsState.stat_storages_count.to_string(), icon_name="warehouse"),
+        catalog_ui.stat_card("Загальна кількість", ViewProductsState.stat_total_label, icon_name="boxes"),
+        catalog_ui.stat_card("Залишок на складах", ViewProductsState.stat_warehouse_label, icon_name="warehouse"),
+        catalog_ui.stat_card(
+            "На площадках та у відділах",
+            ViewProductsState.stat_sites_label,
+            icon_name="radio-tower",
+        ),
+        catalog_ui.stat_card(
+            "Встановлено у клієнтів",
+            ViewProductsState.stat_clients_label,
+            icon_name="users",
+            color_scheme="grass",
+        ),
         catalog_ui.stat_card(
             "Поза бухобліком",
-            ViewProductsState.stat_excluded_count.to_string(),
+            ViewProductsState.stat_excluded_label,
             icon_name="eye-off",
             color_scheme="amber",
         ),
     )
 
-    stocks_tab = rx.cond(
-        ViewProductsState.breakdown_rows.length() > 0,
-        rx.table.root(
-            rx.table.header(
-                rx.table.row(
-                    rx.table.column_header_cell("Об'єкт", align="left", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Тип", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Власник", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Залишок", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Одиниць", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Бухоблік", color=rx.color("accent", 2)),
-                    align="center",
+    stocks_tab = rx.vstack(
+        catalog_ui.storage_types_filter_bar(ViewProductsState),
+        rx.cond(
+            ViewProductsState.breakdown_rows.length() > 0,
+            rx.table.root(
+                rx.table.header(
+                    rx.table.row(
+                        catalog_ui.table_sortable_header("Об'єкт", "stocks", "storage_title", ViewProductsState, align="left"),
+                        catalog_ui.table_sortable_header("Тип", "stocks", "storage_type", ViewProductsState),
+                        catalog_ui.table_sortable_header("Власник", "stocks", "owner_title", ViewProductsState),
+                        catalog_ui.table_sortable_header("Залишок", "stocks", "total_count", ViewProductsState),
+                        catalog_ui.table_sortable_header("Одиниць", "stocks", "units_count", ViewProductsState),
+                        catalog_ui.table_sortable_header("Бухоблік", "stocks", "excluded_count", ViewProductsState),
+                        align="center",
+                    ),
+                    background_color=rx.color("accent", 9),
                 ),
-                background_color=rx.color("accent", 9),
+                rx.table.body(rx.foreach(ViewProductsState.breakdown_rows, _view_breakdown_row)),
+                variant="surface",
+                width="100%",
             ),
-            rx.table.body(rx.foreach(ViewProductsState.breakdown_rows, _view_breakdown_row)),
-            variant="surface",
-            width="100%",
+            catalog_ui.empty_state(
+                "Залишки відсутні",
+                "За обраними типами місць зберігання немає активних одиниць цієї позиції.",
+                icon_name="package-open",
+            ),
         ),
-        catalog_ui.empty_state(
-            "Залишки відсутні",
-            "На складах, площадках і у клієнтів немає активних одиниць цієї позиції.",
-            icon_name="package-open",
-        ),
+        spacing="3",
+        width="100%",
+        align="stretch",
     )
 
     units_tab = rx.vstack(
+        catalog_ui.storage_types_filter_bar(ViewProductsState),
         rx.flex(
             rx.box(
                 controls.search_field(
@@ -986,12 +1003,12 @@ def view_page_content() -> rx.Component:
                 rx.table.root(
                     rx.table.header(
                         rx.table.row(
-                            rx.table.column_header_cell("ID", color=rx.color("accent", 2), width="1%"),
-                            rx.table.column_header_cell("Серійний номер", color=rx.color("accent", 2)),
-                            rx.table.column_header_cell("Залишок", color=rx.color("accent", 2)),
-                            rx.table.column_header_cell("Об'єкт", color=rx.color("accent", 2)),
-                            rx.table.column_header_cell("Власник", color=rx.color("accent", 2)),
-                            rx.table.column_header_cell("Облік", color=rx.color("accent", 2)),
+                            catalog_ui.table_sortable_header("ID", "units", "id", ViewProductsState, width="1%"),
+                            catalog_ui.table_sortable_header("Серійний номер", "units", "serial_number", ViewProductsState),
+                            catalog_ui.table_sortable_header("Залишок", "units", "count", ViewProductsState),
+                            catalog_ui.table_sortable_header("Об'єкт", "units", "storage", ViewProductsState),
+                            catalog_ui.table_sortable_header("Власник", "units", "owner", ViewProductsState),
+                            catalog_ui.table_sortable_header("Облік", "units", "excluded", ViewProductsState),
                             align="center",
                         ),
                         background_color=rx.color("accent", 9),
@@ -1018,30 +1035,44 @@ def view_page_content() -> rx.Component:
         align="stretch",
     )
 
-    movements_tab = rx.cond(
-        ViewProductsState.movement_rows.length() > 0,
-        rx.table.root(
-            rx.table.header(
-                rx.table.row(
-                    rx.table.column_header_cell("№", color=rx.color("accent", 2), width="1%"),
-                    rx.table.column_header_cell("Тип", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Дата", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Маршрут", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Позицій", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Статус", color=rx.color("accent", 2)),
-                    align="center",
+    movements_tab = rx.vstack(
+        catalog_ui.movement_types_filter_bar(ViewProductsState),
+        rx.cond(
+            ViewProductsState.movement_rows.length() > 0,
+            rx.vstack(
+                rx.table.root(
+                    rx.table.header(
+                        rx.table.row(
+                            catalog_ui.table_sortable_header("№", "movements", "id", ViewProductsState, width="1%"),
+                            catalog_ui.table_sortable_header("Тип", "movements", "type", ViewProductsState),
+                            catalog_ui.table_sortable_header("Дата", "movements", "date", ViewProductsState),
+                            catalog_ui.table_sortable_header("Маршрут", "movements", "route", ViewProductsState),
+                            catalog_ui.table_sortable_header("Позицій", "movements", "qty", ViewProductsState),
+                            catalog_ui.table_sortable_header("Статус", "movements", "status", ViewProductsState),
+                            align="center",
+                        ),
+                        background_color=rx.color("accent", 9),
+                    ),
+                    rx.table.body(rx.foreach(ViewProductsState.movement_rows, _view_movement_row)),
+                    variant="surface",
+                    width="100%",
                 ),
-                background_color=rx.color("accent", 9),
+                catalog_ui.load_more_button(
+                    ViewProductsState.movements_has_more,
+                    ViewProductsState.load_more_movements,
+                ),
+                spacing="2",
+                width="100%",
             ),
-            rx.table.body(rx.foreach(ViewProductsState.movement_rows, _view_movement_row)),
-            variant="surface",
-            width="100%",
+            catalog_ui.empty_state(
+                "Рухи відсутні",
+                "За обраними параметрами не знайдено жодного руху.",
+                icon_name="arrow-left-right",
+            ),
         ),
-        catalog_ui.empty_state(
-            "Рухи відсутні",
-            "За цією позицією ТМЦ ще не зафіксовано жодного руху.",
-            icon_name="arrow-left-right",
-        ),
+        spacing="3",
+        width="100%",
+        align="stretch",
     )
 
     main_tab = rx.grid(

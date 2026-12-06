@@ -93,10 +93,21 @@ class OwnerService:
             print(f"[OwnerService][get_owner_summary_stats][ERROR] {e}")
             raise
 
-    def get_owner_storage_breakdown(self, owner_id: int) -> List[StorageBreakdownRow]:
+    def get_owner_storage_breakdown(
+        self,
+        owner_id: int,
+        *,
+        storage_types: Optional[Sequence[int]] = None,
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
+    ) -> List[StorageBreakdownRow]:
         try:
             with rx.session() as session:
-                raw = OwnerDao.get_owner_storage_breakdown(session, owner_id)
+                raw = OwnerDao.get_owner_storage_breakdown(
+                    session,
+                    owner_id,
+                    storage_types=storage_types,
+                    sort_specs=sort_specs,
+                )
                 result: List[StorageBreakdownRow] = []
                 for sid, st_title, st_type, u_cnt, excl_cnt in raw:
                     base_url = (
@@ -127,14 +138,23 @@ class OwnerService:
     def get_owner_units(
         self,
         owner_id: int,
+        *,
+        storage_types: Optional[Sequence[int]] = None,
         search: str = "",
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[UnitDetailRow], bool]:
         try:
             with rx.session() as session:
                 units, has_more = OwnerDao.get_owner_units(
-                    session, owner_id, search=search, limit=limit, offset=offset
+                    session,
+                    owner_id,
+                    storage_types=storage_types,
+                    search=search,
+                    sort_specs=sort_specs,
+                    limit=limit,
+                    offset=offset,
                 )
                 rows: List[UnitDetailRow] = []
                 for u in units:
@@ -164,7 +184,10 @@ class OwnerService:
     def get_owner_positions(
         self,
         owner_id: int,
+        *,
+        storage_types: Optional[Sequence[int]] = None,
         search: str = "",
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[BalancePositionRow], bool]:
@@ -173,7 +196,9 @@ class OwnerService:
                 return query_balance_positions(
                     session,
                     owner_id=owner_id,
+                    storage_types=storage_types,
                     search=search,
+                    sort_specs=sort_specs,
                     limit=limit,
                     offset=offset,
                 )

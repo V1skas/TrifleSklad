@@ -443,23 +443,31 @@ def view_page_content() -> rx.Component:
 
     admissions_tab = rx.cond(
         ViewSupplierState.admission_rows.length() > 0,
-        rx.table.root(
-            rx.table.header(
-                rx.table.row(
-                    rx.table.column_header_cell("№", color=rx.color("accent", 2), width="1%"),
-                    rx.table.column_header_cell("Дата", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Накладна", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Оплата", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("ПДВ", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Сума", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Склад позицій", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Статус", color=rx.color("accent", 2)),
-                    align="center",
+        rx.vstack(
+            rx.table.root(
+                rx.table.header(
+                    rx.table.row(
+                        catalog_ui.table_sortable_header("№", "admissions", "id", ViewSupplierState, width="1%"),
+                        catalog_ui.table_sortable_header("Дата", "admissions", "date", ViewSupplierState),
+                        catalog_ui.table_sortable_header("Накладна", "admissions", "invoice_number", ViewSupplierState),
+                        catalog_ui.table_sortable_header("Оплата", "admissions", "payment_type", ViewSupplierState),
+                        catalog_ui.table_sortable_header("ПДВ", "admissions", "nds", ViewSupplierState),
+                        catalog_ui.table_sortable_header("Сума", "admissions", "total_cost", ViewSupplierState),
+                        catalog_ui.table_sortable_header("Склад позицій", "admissions", "items_count", ViewSupplierState),
+                        catalog_ui.table_sortable_header("Статус", "admissions", "status", ViewSupplierState),
+                        align="center",
+                    ),
+                    background_color=rx.color("accent", 9),
                 ),
-                background_color=rx.color("accent", 9),
+                rx.table.body(rx.foreach(ViewSupplierState.admission_rows, _view_admission_row)),
+                variant="surface",
+                width="100%",
             ),
-            rx.table.body(rx.foreach(ViewSupplierState.admission_rows, _view_admission_row)),
-            variant="surface",
+            catalog_ui.load_more_button(
+                ViewSupplierState.admissions_has_more,
+                ViewSupplierState.load_more_admissions,
+            ),
+            spacing="2",
             width="100%",
         ),
         catalog_ui.empty_state(

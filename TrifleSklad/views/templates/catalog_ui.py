@@ -2,6 +2,7 @@ from typing import Any, Iterable, List, Optional, Tuple
 
 import reflex as rx
 
+from TrifleSklad.declared import StorageType
 from TrifleSklad.views.templates import controls
 
 
@@ -416,6 +417,145 @@ def empty_state(
     )
 
 
+def table_sortable_header(
+    label: str,
+    table_key: str,
+    column: str,
+    state,
+    **props,
+) -> rx.Component:
+    """Заголовок стовпця з мульти-сортуванням для таблиць 360°-карток."""
+    props.setdefault("color", rx.color("accent", 2))
+    props.setdefault("cursor", "pointer")
+    props.setdefault("user_select", "none")
+    key = f"{table_key}:{column}"
+    dir_val = state.multi_sort_directions[key]
+    idx_val = state.multi_sort_indices[key]
+    has_multi = state.multi_sort_has_multiple[table_key]
+    return rx.table.column_header_cell(
+        rx.hstack(
+            rx.text(label, weight="bold", white_space="nowrap"),
+            rx.cond(
+                dir_val,
+                rx.hstack(
+                    rx.cond(
+                        dir_val == "asc",
+                        rx.icon("arrow-up", size=14),
+                        rx.icon("arrow-down", size=14),
+                    ),
+                    rx.cond(
+                        has_multi,
+                        rx.badge(idx_val.to_string(), size="1", variant="surface", radius="full"),
+                    ),
+                    spacing="1",
+                    align="center",
+                    flex_shrink="0",
+                ),
+                rx.icon("arrow-up-down", size=13, opacity="0.45", flex_shrink="0"),
+            ),
+            spacing="1",
+            align="center",
+            display="inline-flex",
+            white_space="nowrap",
+        ),
+        on_click=state.toggle_table_sort(table_key, column),
+        **props,
+    )
+
+
+def storage_types_filter_bar(state) -> rx.Component:
+    """Компактний фільтр типів місць зберігання (за замовчуванням лише «Склади»)."""
+    return rx.card(
+        rx.flex(
+            rx.text("Місця зберігання:", size="2", weight="medium", color="gray"),
+            rx.checkbox(
+                "Склади",
+                checked=state.include_warehouse_type,
+                on_change=lambda checked: state.set_storage_type_filter(StorageType.WAREHOUSE, checked),
+            ),
+            rx.checkbox(
+                "Тех. площадки",
+                checked=state.include_site_type,
+                on_change=lambda checked: state.set_storage_type_filter(StorageType.TECHNICAL_SITE, checked),
+            ),
+            rx.checkbox(
+                "Відділи",
+                checked=state.include_department_type,
+                on_change=lambda checked: state.set_storage_type_filter(StorageType.DEPARTMENT, checked),
+            ),
+            rx.checkbox(
+                "Клієнти",
+                checked=state.include_client_type,
+                on_change=lambda checked: state.set_storage_type_filter(StorageType.CLIENT, checked),
+            ),
+            rx.spacer(),
+            rx.hstack(
+                rx.button(
+                    "Усі місця",
+                    variant=rx.cond(state.all_storage_types_selected, "solid", "soft"),
+                    color_scheme=rx.cond(state.all_storage_types_selected, "blue", "gray"),
+                    size="1",
+                    type="button",
+                    on_click=state.select_all_storage_types,
+                ),
+                rx.button(
+                    "Лише склади",
+                    variant=rx.cond(state.is_default_storage_types, "solid", "soft"),
+                    color_scheme=rx.cond(state.is_default_storage_types, "blue", "gray"),
+                    size="1",
+                    type="button",
+                    on_click=state.reset_storage_types_warehouse_only,
+                ),
+                spacing="2",
+                align="center",
+            ),
+            wrap="wrap",
+            spacing="4",
+            align="center",
+            width="100%",
+        ),
+        variant="surface",
+        size="1",
+        width="100%",
+    )
+
+
+def movement_types_filter_bar(state) -> rx.Component:
+    """Компактний фільтр за типом руху для вкладок рухів у 360°-картках."""
+    return rx.card(
+        rx.flex(
+            rx.text("Тип руху:", size="2", weight="medium", color="gray"),
+            rx.foreach(
+                state.view_movement_types_for_filter,
+                lambda item: rx.checkbox(
+                    item[1],
+                    checked=item[2],
+                    on_change=lambda checked: state.set_view_movement_type(item[0], checked),
+                ),
+            ),
+            rx.spacer(),
+            rx.cond(
+                state.has_movement_type_filter,
+                rx.button(
+                    "Усі типи",
+                    variant="soft",
+                    color_scheme="gray",
+                    size="1",
+                    type="button",
+                    on_click=state.reset_view_movement_types,
+                ),
+            ),
+            wrap="wrap",
+            spacing="4",
+            align="center",
+            width="100%",
+        ),
+        variant="surface",
+        size="1",
+        width="100%",
+    )
+
+
 def stat_card(
     label: str,
     value,
@@ -439,6 +579,7 @@ def stat_card(
                 rx.heading(value, size="4", weight="bold"),
                 spacing="0",
                 align="start",
+                min_width="0",
             ),
             spacing="3",
             align="center",
@@ -453,7 +594,12 @@ def summary_stat_strip(*cards: rx.Component) -> rx.Component:
     """Адаптивна смуга показників для 360°-карток."""
     return rx.grid(
         *cards,
-        columns=rx.breakpoints(initial="1", sm="2", lg=str(max(1, min(4, len(cards))))),
+        columns=rx.breakpoints(
+            initial="1",
+            sm="2",
+            md="3",
+            lg=str(max(1, min(5, len(cards)))),
+        ),
         spacing="3",
         width="100%",
     )

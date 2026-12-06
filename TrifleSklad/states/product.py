@@ -24,6 +24,7 @@ from TrifleSklad.states.catalog_inspector_mixin import (
     CatalogInspectorMixin,
     measure_catalog_table_event,
 )
+from TrifleSklad.states.catalog_view_mixin import CatalogViewMixin
 
 ALL = "all"
 
@@ -794,10 +795,15 @@ class EditProductsState(CategoryCreateMixin, AppState):
             yield rx.toast.error("Під час виконання запиту трапилась помилка. Спробуйте ще раз.")
 
 
-class ViewProductsState(AuditHistoryMixin, AppState):
+class ViewProductsState(CatalogViewMixin, AuditHistoryMixin, AppState):
     HISTORY_TABLE = "products"
     HISTORY_ACTION = Action.PRODUCTS_HISTORY
     HISTORY_DETAIL_ACTION = Action.PRODUCTS_HISTORY_DETAIL
+    DEFAULT_TABLE_SORTS = {
+        "stocks": [("storage_title", "asc")],
+        "units": [("id", "desc")],
+        "movements": [("date", "desc")],
+    }
 
     item: Optional[ProductCatalog] = None
     in_process: bool = True
@@ -806,10 +812,11 @@ class ViewProductsState(AuditHistoryMixin, AppState):
     _loaded_tabs: List[str] = []
     breadcrumbs: List[Tuple[str, str]] = []
 
-    stat_stock_label: str = "0"
-    stat_units_count: int = 0
-    stat_storages_count: int = 0
-    stat_excluded_count: int = 0
+    stat_total_label: str = "0"
+    stat_warehouse_label: str = "0"
+    stat_sites_label: str = "0"
+    stat_clients_label: str = "0"
+    stat_excluded_label: str = "0 од."
 
     breakdown_rows: List[StorageBreakdownRow] = []
     unit_rows: List[UnitDetailRow] = []
@@ -819,6 +826,8 @@ class ViewProductsState(AuditHistoryMixin, AppState):
     units_storage_id: str = ALL
     storage_options: List[Tuple[str, str]] = []
     movement_rows: List[CatalogMovementRow] = []
+    movements_has_more: bool = False
+    movements_offset: int = 0
 
     delete_dialog_open: bool = False
     delete_allowed: bool = False
@@ -874,6 +883,15 @@ class ViewProductsState(AuditHistoryMixin, AppState):
     def can_view_clients(self) -> bool:
         return Action.CLIENT_VIEW in self.user_actions
 
+    def _load_stocks(self) -> None:
+        if self.item is None:
+            return
+        self.breakdown_rows = ProductCatalogService().get_storage_breakdown(
+            self.item.id,
+            storage_types=self.selected_storage_types,
+            sort_specs=self._get_table_sort("stocks"),
+        )
+
     def _load_units(self, *, reset: bool) -> None:
         if self.item is None:
             return
@@ -882,7 +900,9 @@ class ViewProductsState(AuditHistoryMixin, AppState):
         rows, has_more = ProductCatalogService().get_units_for_catalog(
             self.item.id,
             storage_id=storage_id,
+            storage_types=self.selected_storage_types,
             search=self.units_search,
+            sort_specs=self._get_table_sort("units"),
             limit=50,
             offset=offset,
         )
@@ -894,17 +914,75 @@ class ViewProductsState(AuditHistoryMixin, AppState):
             self.units_offset = offset + len(rows)
         self.units_has_more = has_more
 
+    def _load_movements(self, *, reset: bool) -> None:
+        if self.item is None:
+            return
+        offset = 0 if reset else self.movements_offset
+        rows, has_more = ProductCatalogService().get_movements_page(
+            self.item.id,
+            movement_types=self.selected_movement_types or None,
+            sort_specs=self._get_table_sort("movements"),
+            limit=50,
+            offset=offset,
+        )
+        if reset:
+            self.movement_rows = rows
+            self.movements_offset = len(rows)
+        else:
+            self.movement_rows = self.movement_rows + rows
+            self.movements_offset = offset + len(rows)
+        self.movements_has_more = has_more
+
+    def _sync_units_storage_options(self) -> None:
+        if self.item is None:
+            return
+        opts = ProductCatalogService().get_storage_options_for_catalog(
+            self.item.id,
+            storage_types=self.selected_storage_types,
+        )
+        self.storage_options = opts
+        valid_ids = {opt[1] for opt in opts}
+        if self.units_storage_id != ALL and self.units_storage_id not in valid_ids:
+            self.units_storage_id = ALL
+
+    def _on_table_sort_changed(self, table_key: str) -> None:
+        if table_key == "stocks":
+            self._load_stocks()
+        elif table_key == "units":
+            self._load_units(reset=True)
+        elif table_key == "movements":
+            self._load_movements(reset=True)
+
+    def _on_storage_types_changed(self) -> None:
+        if self.item is None:
+            return
+        other = "units" if self.active_tab == "stocks" else "stocks"
+        self._loaded_tabs = [t for t in self._loaded_tabs if t != other]
+        if self.active_tab == "stocks":
+            self._load_stocks()
+            if "stocks" not in self._loaded_tabs:
+                self._loaded_tabs = self._loaded_tabs + ["stocks"]
+        else:
+            self._sync_units_storage_options()
+            self._load_units(reset=True)
+            if "units" not in self._loaded_tabs:
+                self._loaded_tabs = self._loaded_tabs + ["units"]
+
+    def _on_movement_types_changed(self) -> None:
+        if self.item is None:
+            return
+        self._load_movements(reset=True)
+
     def _ensure_tab_loaded(self, tab: str) -> None:
         if self.item is None or tab in self._loaded_tabs:
             return
-        svc = ProductCatalogService()
         if tab == "stocks":
-            self.breakdown_rows = svc.get_storage_breakdown(self.item.id)
+            self._load_stocks()
         elif tab == "units":
-            self.storage_options = svc.get_storage_options_for_catalog(self.item.id)
+            self._sync_units_storage_options()
             self._load_units(reset=True)
         elif tab == "movements":
-            self.movement_rows = svc.get_recent_movements(self.item.id, limit=30)
+            self._load_movements(reset=True)
         elif tab == "history":
             self._load_history(self.item.id)
         self._loaded_tabs = self._loaded_tabs + [tab]
@@ -928,19 +1006,25 @@ class ViewProductsState(AuditHistoryMixin, AppState):
 
             self.active_tab = "stocks"
             self._loaded_tabs = []
+            self._reset_view_filters_and_sorts()
             self.units_search = ""
             self.units_storage_id = ALL
+            self.breakdown_rows = []
             self.unit_rows = []
+            self.units_has_more = False
+            self.units_offset = 0
             self.movement_rows = []
+            self.movements_has_more = False
+            self.movements_offset = 0
             self.history_entries = []
             self.history_has_more = False
 
-            (
-                self.stat_stock_label,
-                self.stat_units_count,
-                self.stat_storages_count,
-                self.stat_excluded_count,
-            ) = svc.get_catalog_summary_stats(self.item.id)
+            kpi = svc.get_catalog_kpi_stats(self.item.id)
+            self.stat_total_label = kpi.total_label
+            self.stat_warehouse_label = kpi.warehouse_label
+            self.stat_sites_label = kpi.sites_label
+            self.stat_clients_label = kpi.clients_label
+            self.stat_excluded_label = kpi.excluded_label
 
             if self.item.id_category is not None:
                 self.breadcrumbs = ProductCategoryService().get_breadcrumb_nodes(
@@ -976,6 +1060,11 @@ class ViewProductsState(AuditHistoryMixin, AppState):
     def load_more_units(self):
         if self.units_has_more:
             self._load_units(reset=False)
+
+    @rx.event
+    def load_more_movements(self):
+        if self.movements_has_more:
+            self._load_movements(reset=False)
 
     @rx.event
     def open_unit_row(self, unit_id: int):

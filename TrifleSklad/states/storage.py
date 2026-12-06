@@ -18,6 +18,7 @@ from TrifleSklad.states.catalog_inspector_mixin import (
     CatalogInspectorMixin,
     measure_catalog_table_event,
 )
+from TrifleSklad.states.catalog_view_mixin import CatalogViewMixin
 from TrifleSklad.states.storage_inspector_mixin import StorageInspectorMixin
 
 _NON_CLIENT_STORAGE_TYPES = [t for t in storage_type_list if t != StorageType.CLIENT]
@@ -471,10 +472,15 @@ class EditStorageState(AppState):
             yield rx.toast.error("Під час виконання запиту трапилась помилка. Спробуйте ще раз.")
 
 
-class ViewStorageState(StorageInspectorMixin, AuditHistoryMixin, AppState):
+class ViewStorageState(CatalogViewMixin, StorageInspectorMixin, AuditHistoryMixin, AppState):
     HISTORY_TABLE = "storage"
     HISTORY_ACTION = Action.STORAGE_HISTORY
     HISTORY_DETAIL_ACTION = Action.STORAGE_HISTORY_DETAIL
+    DEFAULT_TABLE_SORTS = {
+        "positions": [("title", "asc")],
+        "units": [("title", "asc")],
+        "movements": [("date", "desc")],
+    }
 
     item: Optional[Storage] = None
     in_process: bool = True
@@ -518,13 +524,59 @@ class ViewStorageState(StorageInspectorMixin, AuditHistoryMixin, AppState):
     def can_view_products(self) -> bool:
         return Action.PRODUCTS_VIEW in self.user_actions
 
+    def _load_balance(self, *, reset: bool) -> None:
+        if self.item is None:
+            return
+        self._load_storage_balance(
+            self.item.id,
+            is_client=False,
+            reset=reset,
+            limit=50,
+            positions_sort=self._get_table_sort("positions"),
+            units_sort=self._get_table_sort("units"),
+        )
+
+    def _load_movements(self, *, reset: bool) -> None:
+        if self.item is None:
+            return
+        self._load_storage_movements_page(
+            self.item.id,
+            only_client_issues=False,
+            movement_types=self.selected_movement_types or None,
+            sort_specs=self._get_table_sort("movements"),
+            reset=reset,
+            limit=50,
+        )
+
+    def _on_table_sort_changed(self, table_key: str) -> None:
+        if table_key == "positions":
+            self._load_storage_positions_page(
+                self.item.id,
+                reset=True,
+                limit=50,
+                sort_specs=self._get_table_sort("positions"),
+            ) if self.item is not None else None
+        elif table_key == "units":
+            self._load_storage_units_page(
+                self.item.id,
+                is_client=False,
+                reset=True,
+                limit=50,
+                sort_specs=self._get_table_sort("units"),
+            ) if self.item is not None else None
+        elif table_key == "movements":
+            self._load_movements(reset=True)
+
+    def _on_movement_types_changed(self) -> None:
+        self._load_movements(reset=True)
+
     def _ensure_tab_loaded(self, tab: str) -> None:
         if self.item is None or tab in self._loaded_tabs:
             return
         if tab == "units":
-            self._load_storage_balance(self.item.id, is_client=False, reset=True, limit=50)
+            self._load_balance(reset=True)
         elif tab == "movements":
-            self._load_storage_movements_list(self.item.id, limit=30)
+            self._load_movements(reset=True)
         elif tab == "history":
             self._load_history(self.item.id)
         self._loaded_tabs = self._loaded_tabs + [tab]
@@ -548,6 +600,7 @@ class ViewStorageState(StorageInspectorMixin, AuditHistoryMixin, AppState):
             self.active_tab = "units"
             self._loaded_tabs = []
             self._reset_storage_inspector()
+            self._reset_view_filters_and_sorts()
             self.history_entries = []
             self.history_has_more = False
 
@@ -573,19 +626,24 @@ class ViewStorageState(StorageInspectorMixin, AuditHistoryMixin, AppState):
         if mode not in ("positions", "units") or mode == self.insp_balance_mode:
             return
         self.insp_balance_mode = mode
-        self._load_storage_balance(self.item.id, is_client=False, reset=True, limit=50)
+        self._load_balance(reset=True)
 
     @rx.event
     def set_insp_units_search(self, value: str):
         if self.item is None:
             return
         self.insp_units_search = value
-        self._load_storage_balance(self.item.id, is_client=False, reset=True, limit=50)
+        self._load_balance(reset=True)
 
     @rx.event
     def load_more_insp_units(self):
         if self.item is not None and self.insp_balance_has_more:
-            self._load_storage_balance(self.item.id, is_client=False, reset=False, limit=50)
+            self._load_balance(reset=False)
+
+    @rx.event
+    def load_more_movements(self):
+        if self.item is not None and self.insp_movements_has_more:
+            self._load_movements(reset=False)
 
     @rx.event
     def open_product_row(self, catalog_id: int):

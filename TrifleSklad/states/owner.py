@@ -22,6 +22,7 @@ from TrifleSklad.states.catalog_inspector_mixin import (
     CatalogInspectorMixin,
     measure_catalog_table_event,
 )
+from TrifleSklad.states.catalog_view_mixin import CatalogViewMixin
 
 
 class ListOwnerState(CatalogInspectorMixin, AppState):
@@ -473,10 +474,15 @@ class EditOwnerState(AppState):
             yield rx.toast.error("Під час виконання запиту трапилась помилка. Спробуйте ще раз.")
 
 
-class ViewOwnerState(AuditHistoryMixin, AppState):
+class ViewOwnerState(CatalogViewMixin, AuditHistoryMixin, AppState):
     HISTORY_TABLE = "owners"
     HISTORY_ACTION = Action.OWNERS_HISTORY
     HISTORY_DETAIL_ACTION = Action.OWNERS_HISTORY_DETAIL
+    DEFAULT_TABLE_SORTS = {
+        "positions": [("title", "asc")],
+        "units": [("title", "asc")],
+        "storages": [("storage_title", "asc")],
+    }
 
     item: Optional[Owner] = None
     in_process: bool = True
@@ -547,7 +553,9 @@ class ViewOwnerState(AuditHistoryMixin, AppState):
         offset = 0 if reset else self.positions_offset
         rows, has_more = OwnerService().get_owner_positions(
             self.item.id,
+            storage_types=self.selected_storage_types,
             search=self.units_search,
+            sort_specs=self._get_table_sort("positions"),
             limit=50,
             offset=offset,
         )
@@ -565,7 +573,9 @@ class ViewOwnerState(AuditHistoryMixin, AppState):
         offset = 0 if reset else self.units_offset
         rows, has_more = OwnerService().get_owner_units(
             self.item.id,
+            storage_types=self.selected_storage_types,
             search=self.units_search,
+            sort_specs=self._get_table_sort("units"),
             limit=50,
             offset=offset,
         )
@@ -583,13 +593,44 @@ class ViewOwnerState(AuditHistoryMixin, AppState):
         else:
             self._load_units(reset=reset)
 
+    def _load_storages_breakdown(self) -> None:
+        if self.item is None:
+            return
+        self.breakdown_rows = OwnerService().get_owner_storage_breakdown(
+            self.item.id,
+            storage_types=self.selected_storage_types,
+            sort_specs=self._get_table_sort("storages"),
+        )
+
+    def _on_table_sort_changed(self, table_key: str) -> None:
+        if table_key == "positions":
+            self._load_positions(reset=True)
+        elif table_key == "units":
+            self._load_units(reset=True)
+        elif table_key == "storages":
+            self._load_storages_breakdown()
+
+    def _on_storage_types_changed(self) -> None:
+        if self.item is None:
+            return
+        other = "storages" if self.active_tab == "units" else "units"
+        self._loaded_tabs = [t for t in self._loaded_tabs if t != other]
+        if self.active_tab == "units":
+            self._load_balance(reset=True)
+            if "units" not in self._loaded_tabs:
+                self._loaded_tabs = self._loaded_tabs + ["units"]
+        else:
+            self._load_storages_breakdown()
+            if "storages" not in self._loaded_tabs:
+                self._loaded_tabs = self._loaded_tabs + ["storages"]
+
     def _ensure_tab_loaded(self, tab: str) -> None:
         if self.item is None or tab in self._loaded_tabs:
             return
         if tab == "units":
             self._load_balance(reset=True)
         elif tab == "storages":
-            self.breakdown_rows = OwnerService().get_owner_storage_breakdown(self.item.id)
+            self._load_storages_breakdown()
         elif tab == "history":
             self._load_history(self.item.id)
         self._loaded_tabs = self._loaded_tabs + [tab]
@@ -614,6 +655,7 @@ class ViewOwnerState(AuditHistoryMixin, AppState):
             self.active_tab = "units"
             self.balance_mode = "positions"
             self._loaded_tabs = []
+            self._reset_view_filters_and_sorts()
             self.units_search = ""
             self.position_rows = []
             self.positions_has_more = False

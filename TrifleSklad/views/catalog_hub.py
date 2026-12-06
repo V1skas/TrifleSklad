@@ -5,7 +5,6 @@ from TrifleSklad.services.catalog_dto import (
     AttentionProductRow,
     CatalogSearchGroup,
     CatalogSearchHit,
-    CatalogSectionCard,
 )
 from TrifleSklad.states.catalog_hub import CatalogHubState
 from TrifleSklad.views.auth import require_login
@@ -117,74 +116,42 @@ def _attention_panel() -> rx.Component:
                 ),
                 rx.cond(
                     CatalogHubState.has_attention_items,
-                    rx.vstack(
-                        rx.cond(
-                            CatalogHubState.has_excluded_units,
-                            rx.callout.root(
-                                rx.callout.icon(rx.icon("eye-off")),
-                                rx.callout.text(
-                                    rx.hstack(
-                                        rx.text(
-                                            "Поза бухгалтерським обліком: ",
-                                            CatalogHubState.excluded_units_count.to_string(),
-                                            " од.",
-                                            size="2",
-                                        ),
-                                        rx.link(
-                                            "Показати у каталозі →",
-                                            href=f"{routes.CATALOG_PRODUCTS}?chip=excluded",
-                                            size="2",
-                                        ),
-                                        spacing="2",
-                                        wrap="wrap",
-                                        align="center",
-                                    )
+                    rx.cond(
+                        CatalogHubState.has_zero_stock,
+                        rx.vstack(
+                            rx.hstack(
+                                rx.text(
+                                    "Позиції з нульовим залишком (",
+                                    CatalogHubState.zero_stock_total.to_string(),
+                                    ")",
+                                    size="2",
+                                    weight="medium",
                                 ),
-                                color_scheme="amber",
-                                variant="soft",
+                                rx.spacer(),
+                                rx.link(
+                                    rx.text("Відкрити фільтр →", size="1"),
+                                    href=f"{routes.CATALOG_PRODUCTS}?chip=zero",
+                                ),
                                 width="100%",
+                                align="center",
                             ),
-                        ),
-                        rx.cond(
-                            CatalogHubState.has_zero_stock,
                             rx.vstack(
-                                rx.hstack(
-                                    rx.text(
-                                        "Позиції з нульовим залишком (",
-                                        CatalogHubState.zero_stock_total.to_string(),
-                                        ")",
-                                        size="2",
-                                        weight="medium",
-                                    ),
-                                    rx.spacer(),
-                                    rx.link(
-                                        rx.text("Відкрити фільтр →", size="1"),
-                                        href=f"{routes.CATALOG_PRODUCTS}?chip=zero",
-                                    ),
-                                    width="100%",
-                                    align="center",
+                                rx.foreach(
+                                    CatalogHubState.zero_stock_items,
+                                    _attention_zero_row,
                                 ),
-                                rx.vstack(
-                                    rx.foreach(
-                                        CatalogHubState.zero_stock_items,
-                                        _attention_zero_row,
-                                    ),
-                                    spacing="1",
-                                    width="100%",
-                                    align="stretch",
-                                ),
-                                spacing="2",
+                                spacing="1",
                                 width="100%",
                                 align="stretch",
                             ),
+                            spacing="2",
+                            width="100%",
+                            align="stretch",
                         ),
-                        spacing="3",
-                        width="100%",
-                        align="stretch",
                     ),
                     catalog_ui.empty_state(
                         "Усі позиції у порядку",
-                        "Немає позицій з нульовим залишком або одиниць поза обліком.",
+                        "Немає позицій з нульовим залишком.",
                         icon_name="circle-check",
                     ),
                 ),
@@ -195,46 +162,6 @@ def _attention_panel() -> rx.Component:
             variant="surface",
             width="100%",
         ),
-    )
-
-
-def _section_card(card: CatalogSectionCard) -> rx.Component:
-    return rx.link(
-        rx.card(
-            rx.hstack(
-                rx.badge(
-                    rx.icon(card.icon, size=18),
-                    variant="soft",
-                    color_scheme="blue",
-                    size="2",
-                    radius="medium",
-                    padding="0.5rem",
-                ),
-                rx.vstack(
-                    rx.hstack(
-                        rx.text(card.title, size="3", weight="bold", color=rx.color("gray", 12)),
-                        rx.spacer(),
-                        rx.badge(card.count.to_string(), variant="soft", color_scheme="blue", size="1"),
-                        align="center",
-                        width="100%",
-                    ),
-                    rx.text(card.description, size="1", color="gray"),
-                    spacing="1",
-                    align="stretch",
-                    flex="1",
-                    min_width="0",
-                ),
-                spacing="3",
-                align="center",
-                width="100%",
-            ),
-            variant="surface",
-            width="100%",
-            _hover={"background_color": rx.color("accent", 2)},
-        ),
-        href=card.url,
-        underline="none",
-        width="100%",
     )
 
 
@@ -302,7 +229,7 @@ def hub_content() -> rx.Component:
         width="100%",
     )
 
-    left_column = rx.vstack(
+    return rx.vstack(
         search_card,
         rx.cond(
             CatalogHubState.has_search_query,
@@ -327,29 +254,6 @@ def hub_content() -> rx.Component:
         spacing="3",
         width="100%",
         align="stretch",
-        grid_column=rx.breakpoints(initial="span 1", lg="span 2"),
-    )
-
-    right_column = rx.vstack(
-        rx.heading("Підрозділи каталогу", size="4", weight="bold"),
-        rx.vstack(
-            rx.foreach(CatalogHubState.section_cards, _section_card),
-            spacing="2",
-            width="100%",
-            align="stretch",
-        ),
-        spacing="3",
-        width="100%",
-        align="stretch",
-    )
-
-    return rx.grid(
-        left_column,
-        right_column,
-        columns=rx.breakpoints(initial="1", lg="3"),
-        spacing="4",
-        width="100%",
-        align_items="start",
     )
 
 

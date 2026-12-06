@@ -2,7 +2,7 @@ import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from sqlalchemy import case, exists, or_
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import aliased, joinedload, selectinload
 from sqlmodel import Session, func, select, update
 
 from TrifleSklad.declared import MovementsStatus, MovementsType, RequestStatus
@@ -241,6 +241,8 @@ class StorageDao:
         session: Session,
         storage_id: int,
         search: Optional[str] = None,
+        *,
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[Product], bool]:
@@ -265,7 +267,64 @@ class StorageDao:
                     like_ci(Owner.title, term),
                 )
             )
-        statement = statement.order_by(func.lower(ProductCatalog.title).asc(), Product.id.desc())
+        col_map = {
+            "id": Product.id,
+            "title": func.lower(ProductCatalog.title),
+            "serial_number": func.lower(func.coalesce(Product.serial_number, "")),
+            "count": Product.count,
+            "owner": func.lower(Owner.title),
+            "excluded": Product.excluded_from_accounting,
+        }
+        requested = {c for c, _ in (sort_specs or [])}
+        if "contract_number" in requested:
+            contract_subq = (
+                select(ClientIssue.contract_number)
+                .join(Movement, Movement.id == ClientIssue.id)
+                .join(
+                    MovementProductsCatalog,
+                    MovementProductsCatalog.id_movement == Movement.id,
+                )
+                .join(
+                    MovementProducts,
+                    MovementProducts.id_movement_product == MovementProductsCatalog.id,
+                )
+                .where(MovementProducts.id_product == Product.id)
+                .where(Movement.id_destination_storage == storage_id)
+                .where(Movement.type == MovementsType.CLIENT_ISSUE)
+                .where(Movement.status != MovementsStatus.CANCELED)
+                .order_by(Movement.date.desc(), Movement.id.desc())
+                .limit(1)
+                .scalar_subquery()
+            )
+            col_map["contract_number"] = func.lower(func.coalesce(contract_subq, ""))
+        if "installation_address" in requested:
+            addr_subq = (
+                select(ClientIssue.installation_address)
+                .join(Movement, Movement.id == ClientIssue.id)
+                .join(
+                    MovementProductsCatalog,
+                    MovementProductsCatalog.id_movement == Movement.id,
+                )
+                .join(
+                    MovementProducts,
+                    MovementProducts.id_movement_product == MovementProductsCatalog.id,
+                )
+                .where(MovementProducts.id_product == Product.id)
+                .where(Movement.id_destination_storage == storage_id)
+                .where(Movement.type == MovementsType.CLIENT_ISSUE)
+                .where(Movement.status != MovementsStatus.CANCELED)
+                .order_by(Movement.date.desc(), Movement.id.desc())
+                .limit(1)
+                .scalar_subquery()
+            )
+            col_map["installation_address"] = func.lower(func.coalesce(addr_subq, ""))
+
+        statement = apply_sort_specs(
+            statement,
+            sort_specs,
+            col_map,
+            (func.lower(ProductCatalog.title).asc(), Product.id.desc()),
+        )
         rows = list(session.exec(statement.offset(offset).limit(limit + 1)).unique().all())
         has_more = len(rows) > limit
         return rows[:limit], has_more
@@ -304,15 +363,22 @@ class StorageDao:
         return result
 
     @staticmethod
-    def get_storage_movements(
+    def get_storage_movements_page(
         session: Session,
         storage_id: int,
         *,
         only_client_issues: bool = False,
-        limit: int = 20,
-    ) -> List[Movement]:
+        movement_types: Optional[Sequence[int]] = None,
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Tuple[List[Movement], bool]:
+        src_st = aliased(Storage)
+        dst_st = aliased(Storage)
         statement = (
             select(Movement)
+            .outerjoin(src_st, src_st.id == Movement.id_incoming_storage)
+            .outerjoin(dst_st, dst_st.id == Movement.id_destination_storage)
             .options(
                 joinedload(Movement.incoming_storage),
                 joinedload(Movement.destination_storage),
@@ -330,8 +396,40 @@ class StorageDao:
             statement = statement.where(
                 Movement.type.in_([MovementsType.CLIENT_ISSUE, MovementsType.RETURN])
             )
-        statement = statement.order_by(Movement.date.desc(), Movement.id.desc()).limit(limit)
-        return list(session.exec(statement).unique().all())
+        if movement_types:
+            statement = statement.where(Movement.type.in_(list(movement_types)))
+        col_map = {
+            "id": Movement.id,
+            "type": Movement.type,
+            "date": Movement.date,
+            "route": (
+                func.lower(func.coalesce(src_st.title, "")),
+                func.lower(func.coalesce(dst_st.title, "")),
+            ),
+            "status": Movement.status,
+        }
+        statement = apply_sort_specs(
+            statement,
+            sort_specs,
+            col_map,
+            (Movement.date.desc(), Movement.id.desc()),
+        )
+        rows = list(session.exec(statement.offset(offset).limit(limit + 1)).unique().all())
+        has_more = len(rows) > limit
+        return rows[:limit], has_more
+
+    @staticmethod
+    def get_storage_movements(
+        session: Session,
+        storage_id: int,
+        *,
+        only_client_issues: bool = False,
+        limit: int = 20,
+    ) -> List[Movement]:
+        rows, _ = StorageDao.get_storage_movements_page(
+            session, storage_id, only_client_issues=only_client_issues, limit=limit, offset=0
+        )
+        return rows
 
     @staticmethod
     def count_active_units(session: Session, storage_id: int) -> int:

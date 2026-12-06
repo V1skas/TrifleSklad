@@ -114,10 +114,10 @@ class CatalogHubService:
 
     def get_attention_summary(
         self, allowed_actions: Set[str], limit: int = 8
-    ) -> Tuple[List[AttentionProductRow], int, int]:
-        """Позиції з нульовим залишком + кількість активних одиниць поза бухобліком."""
+    ) -> Tuple[List[AttentionProductRow], int]:
+        """Позиції з нульовим залишком для блоку «Потребують уваги»."""
         if SystemAction.PRODUCTS_LIST not in allowed_actions:
-            return [], 0, 0
+            return [], 0
 
         try:
             with rx.session() as session:
@@ -162,15 +162,7 @@ class CatalogHubService:
                     )
                     for pid, title, unit, cat_title in rows
                 ]
-                excluded_units_count = int(
-                    session.exec(
-                        select(func.count(col(Product.id)))
-                        .where(col(Product.is_deleted) == False)
-                        .where(col(Product.excluded_from_accounting) == True)
-                    ).one()
-                    or 0
-                )
-                return zero_items, zero_total, excluded_units_count
+                return zero_items, zero_total
         except Exception as e:
             print(f"[CatalogHubService][get_attention_summary][ERROR] {e}")
             raise

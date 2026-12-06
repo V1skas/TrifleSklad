@@ -60,6 +60,17 @@ class CatalogSectionCard(BaseModel):
     count: int = 0
 
 
+class ProductSummaryStats(BaseModel):
+    """Ключові показники картки 360° позиції каталогу ТМЦ."""
+
+    total_label: str = "0"
+    warehouse_label: str = "0"
+    sites_label: str = "0"
+    clients_label: str = "0"
+    excluded_label: str = "0 од."
+    excluded_count: int = 0
+
+
 class CatalogProductRow(BaseModel):
     """Плоский рядок таблиці позицій «Каталогу ТМЦ»."""
 

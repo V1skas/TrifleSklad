@@ -16,6 +16,7 @@ from TrifleSklad.states.catalog_inspector_mixin import (
     CatalogInspectorMixin,
     measure_catalog_table_event,
 )
+from TrifleSklad.states.catalog_view_mixin import CatalogViewMixin
 
 
 class ListSupplierState(CatalogInspectorMixin, AppState):
@@ -411,10 +412,11 @@ class EditSupplierState(AppState):
             yield rx.toast.error("Під час виконання запиту трапилась помилка. Спробуйте ще раз.")
 
 
-class ViewSupplierState(AuditHistoryMixin, AppState):
+class ViewSupplierState(CatalogViewMixin, AuditHistoryMixin, AppState):
     HISTORY_TABLE = "suppliers"
     HISTORY_ACTION = Action.SUPPLIERS_HISTORY
     HISTORY_DETAIL_ACTION = Action.SUPPLIERS_HISTORY_DETAIL
+    DEFAULT_TABLE_SORTS = {"admissions": [("date", "desc")]}
 
     item: Optional[Supplier] = None
     in_process: bool = True
@@ -426,6 +428,8 @@ class ViewSupplierState(AuditHistoryMixin, AppState):
     stat_total_sum_label: str = "0.00"
     stat_last_date: str = "—"
     admission_rows: List[SupplierAdmissionRow] = []
+    admissions_has_more: bool = False
+    admissions_offset: int = 0
 
     delete_dialog_open: bool = False
     delete_allowed: bool = False
@@ -463,13 +467,33 @@ class ViewSupplierState(AuditHistoryMixin, AppState):
     def can_view_admissions(self) -> bool:
         return Action.ADMISSIONS_VIEW in self.user_actions
 
+    def _load_admissions(self, *, reset: bool) -> None:
+        if self.item is None:
+            return
+        offset = 0 if reset else self.admissions_offset
+        rows, has_more = SupplierService().get_supplier_admissions_page(
+            self.item.id,
+            sort_specs=self._get_table_sort("admissions"),
+            limit=50,
+            offset=offset,
+        )
+        if reset:
+            self.admission_rows = rows
+            self.admissions_offset = len(rows)
+        else:
+            self.admission_rows = self.admission_rows + rows
+            self.admissions_offset = offset + len(rows)
+        self.admissions_has_more = has_more
+
+    def _on_table_sort_changed(self, table_key: str) -> None:
+        if table_key == "admissions":
+            self._load_admissions(reset=True)
+
     def _ensure_tab_loaded(self, tab: str) -> None:
         if self.item is None or tab in self._loaded_tabs:
             return
         if tab == "admissions":
-            self.admission_rows = SupplierService().get_supplier_admissions(
-                self.item.id, limit=50
-            )
+            self._load_admissions(reset=True)
         elif tab == "history":
             self._load_history(self.item.id)
         self._loaded_tabs = self._loaded_tabs + [tab]
@@ -493,7 +517,10 @@ class ViewSupplierState(AuditHistoryMixin, AppState):
 
             self.active_tab = "admissions"
             self._loaded_tabs = []
+            self._reset_view_filters_and_sorts()
             self.admission_rows = []
+            self.admissions_has_more = False
+            self.admissions_offset = 0
             self.history_entries = []
             self.history_has_more = False
 
@@ -507,6 +534,11 @@ class ViewSupplierState(AuditHistoryMixin, AppState):
         except Exception:
             self.in_process = False
             yield rx.toast.error("Під час виконання запиту сталася помилка. Спробуйте знову.")
+
+    @rx.event
+    def load_more_admissions(self):
+        if self.admissions_has_more:
+            self._load_admissions(reset=False)
 
     @rx.event
     def set_active_tab(self, tab: str):

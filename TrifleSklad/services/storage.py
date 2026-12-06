@@ -161,13 +161,20 @@ class StorageService:
         self,
         storage_id: int,
         search: str = "",
+        *,
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[UnitDetailRow], bool]:
         try:
             with rx.session() as session:
                 units, has_more = StorageDao.get_storage_units(
-                    session, storage_id, search=search, limit=limit, offset=offset
+                    session,
+                    storage_id,
+                    search=search,
+                    sort_specs=sort_specs,
+                    limit=limit,
+                    offset=offset,
                 )
                 rows: List[UnitDetailRow] = []
                 for u in units:
@@ -198,13 +205,20 @@ class StorageService:
         self,
         client_id: int,
         search: str = "",
+        *,
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[ClientDeviceRow], bool]:
         try:
             with rx.session() as session:
                 units, has_more = StorageDao.get_storage_units(
-                    session, client_id, search=search, limit=limit, offset=offset
+                    session,
+                    client_id,
+                    search=search,
+                    sort_specs=sort_specs,
+                    limit=limit,
+                    offset=offset,
                 )
                 issue_map = StorageDao.get_latest_client_issue_by_products(
                     session, client_id, [u.id for u in units]
@@ -242,6 +256,8 @@ class StorageService:
         self,
         storage_id: int,
         search: str = "",
+        *,
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[BalancePositionRow], bool]:
@@ -251,6 +267,7 @@ class StorageService:
                     session,
                     storage_id=storage_id,
                     search=search,
+                    sort_specs=sort_specs,
                     limit=limit,
                     offset=offset,
                 )
@@ -258,18 +275,39 @@ class StorageService:
             print(f"[StorageService][get_storage_positions][ERROR] {e}")
             raise
 
+    def get_storage_movements_page(
+        self,
+        storage_id: int,
+        *,
+        only_client_issues: bool = False,
+        movement_types: Optional[Sequence[int]] = None,
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Tuple[List[CatalogMovementRow], bool]:
+        try:
+            with rx.session() as session:
+                items, has_more = StorageDao.get_storage_movements_page(
+                    session,
+                    storage_id,
+                    only_client_issues=only_client_issues,
+                    movement_types=movement_types,
+                    sort_specs=sort_specs,
+                    limit=limit,
+                    offset=offset,
+                )
+                return [build_movement_row(m) for m in items], has_more
+        except Exception as e:
+            print(f"[StorageService][get_storage_movements_page][ERROR] {e}")
+            raise
+
     def get_storage_movements(
         self, storage_id: int, *, only_client_issues: bool = False, limit: int = 20
     ) -> List[CatalogMovementRow]:
-        try:
-            with rx.session() as session:
-                items = StorageDao.get_storage_movements(
-                    session, storage_id, only_client_issues=only_client_issues, limit=limit
-                )
-                return [build_movement_row(m) for m in items]
-        except Exception as e:
-            print(f"[StorageService][get_storage_movements][ERROR] {e}")
-            raise
+        rows, _ = self.get_storage_movements_page(
+            storage_id, only_client_issues=only_client_issues, limit=limit, offset=0
+        )
+        return rows
 
     @staticmethod
     def _delete_block_reason(storage_id: int, item: Storage, session) -> str:

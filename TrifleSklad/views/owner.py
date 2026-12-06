@@ -646,11 +646,11 @@ def view_page_content() -> rx.Component:
             rx.table.root(
                 rx.table.header(
                     rx.table.row(
-                        rx.table.column_header_cell("Позиція ТМЦ", align="left", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Категорія", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Параметри", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Залишок", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Об'єктів", color=rx.color("accent", 2)),
+                        catalog_ui.table_sortable_header("Позиція ТМЦ", "positions", "title", ViewOwnerState, align="left"),
+                        catalog_ui.table_sortable_header("Категорія", "positions", "category", ViewOwnerState),
+                        catalog_ui.table_sortable_header("Параметри", "positions", "params", ViewOwnerState),
+                        catalog_ui.table_sortable_header("Залишок", "positions", "total_stock", ViewOwnerState),
+                        catalog_ui.table_sortable_header("Об'єктів", "positions", "peers_count", ViewOwnerState),
                         align="center",
                     ),
                     background_color=rx.color("accent", 9),
@@ -668,7 +668,7 @@ def view_page_content() -> rx.Component:
         ),
         catalog_ui.empty_state(
             "Позиції відсутні",
-            "На балансі цього власника немає активних позицій ТМЦ.",
+            "За обраними місцями зберігання у цього власника немає активних позицій ТМЦ.",
             icon_name="package-open",
         ),
     )
@@ -679,12 +679,12 @@ def view_page_content() -> rx.Component:
             rx.table.root(
                 rx.table.header(
                     rx.table.row(
-                        rx.table.column_header_cell("ID", color=rx.color("accent", 2), width="1%"),
-                        rx.table.column_header_cell("Позиція ТМЦ", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Серійний номер", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Залишок", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Об'єкт", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Облік", color=rx.color("accent", 2)),
+                        catalog_ui.table_sortable_header("ID", "units", "id", ViewOwnerState, width="1%"),
+                        catalog_ui.table_sortable_header("Позиція ТМЦ", "units", "title", ViewOwnerState),
+                        catalog_ui.table_sortable_header("Серійний номер", "units", "serial_number", ViewOwnerState),
+                        catalog_ui.table_sortable_header("Залишок", "units", "count", ViewOwnerState),
+                        catalog_ui.table_sortable_header("Об'єкт", "units", "storage", ViewOwnerState),
+                        catalog_ui.table_sortable_header("Облік", "units", "excluded", ViewOwnerState),
                         align="center",
                     ),
                     background_color=rx.color("accent", 9),
@@ -702,12 +702,13 @@ def view_page_content() -> rx.Component:
         ),
         catalog_ui.empty_state(
             "Одиниці відсутні",
-            "На балансі цього власника немає активних одиниць.",
+            "За обраними місцями зберігання у цього власника немає активних одиниць.",
             icon_name="package-open",
         ),
     )
 
     units_tab = rx.vstack(
+        catalog_ui.storage_types_filter_bar(ViewOwnerState),
         rx.flex(
             rx.box(
                 controls.search_field(
@@ -739,28 +740,34 @@ def view_page_content() -> rx.Component:
         align="stretch",
     )
 
-    storages_tab = rx.cond(
-        ViewOwnerState.breakdown_rows.length() > 0,
-        rx.table.root(
-            rx.table.header(
-                rx.table.row(
-                    rx.table.column_header_cell("Об'єкт", align="left", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Тип", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Одиниць", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Бухоблік", color=rx.color("accent", 2)),
-                    align="center",
+    storages_tab = rx.vstack(
+        catalog_ui.storage_types_filter_bar(ViewOwnerState),
+        rx.cond(
+            ViewOwnerState.breakdown_rows.length() > 0,
+            rx.table.root(
+                rx.table.header(
+                    rx.table.row(
+                        catalog_ui.table_sortable_header("Об'єкт", "storages", "storage_title", ViewOwnerState, align="left"),
+                        catalog_ui.table_sortable_header("Тип", "storages", "storage_type", ViewOwnerState),
+                        catalog_ui.table_sortable_header("Одиниць", "storages", "units_count", ViewOwnerState),
+                        catalog_ui.table_sortable_header("Бухоблік", "storages", "excluded_count", ViewOwnerState),
+                        align="center",
+                    ),
+                    background_color=rx.color("accent", 9),
                 ),
-                background_color=rx.color("accent", 9),
+                rx.table.body(rx.foreach(ViewOwnerState.breakdown_rows, _view_breakdown_row)),
+                variant="surface",
+                width="100%",
             ),
-            rx.table.body(rx.foreach(ViewOwnerState.breakdown_rows, _view_breakdown_row)),
-            variant="surface",
-            width="100%",
+            catalog_ui.empty_state(
+                "Об'єкти відсутні",
+                "За обраними типами місць зберігання немає активних ТМЦ цього власника.",
+                icon_name="warehouse",
+            ),
         ),
-        catalog_ui.empty_state(
-            "Об'єкти відсутні",
-            "На жодному об'єкті немає активних ТМЦ цього власника.",
-            icon_name="warehouse",
-        ),
+        spacing="3",
+        width="100%",
+        align="stretch",
     )
 
     main_tab = titled_section(

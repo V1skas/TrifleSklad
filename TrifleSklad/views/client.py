@@ -696,11 +696,11 @@ def view_page_content() -> rx.Component:
             rx.table.root(
                 rx.table.header(
                     rx.table.row(
-                        rx.table.column_header_cell("Обладнання", align="left", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Категорія", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Параметри", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("К-сть / залишок", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Власників", color=rx.color("accent", 2)),
+                        catalog_ui.table_sortable_header("Обладнання", "positions", "title", ViewClientState, align="left"),
+                        catalog_ui.table_sortable_header("Категорія", "positions", "category", ViewClientState),
+                        catalog_ui.table_sortable_header("Параметри", "positions", "params", ViewClientState),
+                        catalog_ui.table_sortable_header("К-сть / залишок", "positions", "total_stock", ViewClientState),
+                        catalog_ui.table_sortable_header("Власників", "positions", "peers_count", ViewClientState),
                         align="center",
                     ),
                     background_color=rx.color("accent", 9),
@@ -729,13 +729,13 @@ def view_page_content() -> rx.Component:
             rx.table.root(
                 rx.table.header(
                     rx.table.row(
-                        rx.table.column_header_cell("Обладнання", align="left", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Серійний номер", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("К-сть / залишок", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Договір", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Адреса монтажу", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Власник", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Облік", color=rx.color("accent", 2)),
+                        catalog_ui.table_sortable_header("Обладнання", "devices", "title", ViewClientState, align="left"),
+                        catalog_ui.table_sortable_header("Серійний номер", "devices", "serial_number", ViewClientState),
+                        catalog_ui.table_sortable_header("К-сть / залишок", "devices", "count", ViewClientState),
+                        catalog_ui.table_sortable_header("Договір", "devices", "contract_number", ViewClientState),
+                        catalog_ui.table_sortable_header("Адреса монтажу", "devices", "installation_address", ViewClientState),
+                        catalog_ui.table_sortable_header("Власник", "devices", "owner", ViewClientState),
+                        catalog_ui.table_sortable_header("Облік", "devices", "excluded", ViewClientState),
                         align="center",
                     ),
                     background_color=rx.color("accent", 9),
@@ -790,29 +790,43 @@ def view_page_content() -> rx.Component:
         align="stretch",
     )
 
-    issues_tab = rx.cond(
-        ViewClientState.insp_movements.length() > 0,
-        rx.table.root(
-            rx.table.header(
-                rx.table.row(
-                    rx.table.column_header_cell("№", color=rx.color("accent", 2), width="1%"),
-                    rx.table.column_header_cell("Тип", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Дата", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Маршрут", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Статус", color=rx.color("accent", 2)),
-                    align="center",
+    issues_tab = rx.vstack(
+        catalog_ui.movement_types_filter_bar(ViewClientState),
+        rx.cond(
+            ViewClientState.insp_movements.length() > 0,
+            rx.vstack(
+                rx.table.root(
+                    rx.table.header(
+                        rx.table.row(
+                            catalog_ui.table_sortable_header("№", "issues", "id", ViewClientState, width="1%"),
+                            catalog_ui.table_sortable_header("Тип", "issues", "type", ViewClientState),
+                            catalog_ui.table_sortable_header("Дата", "issues", "date", ViewClientState),
+                            catalog_ui.table_sortable_header("Маршрут", "issues", "route", ViewClientState),
+                            catalog_ui.table_sortable_header("Статус", "issues", "status", ViewClientState),
+                            align="center",
+                        ),
+                        background_color=rx.color("accent", 9),
+                    ),
+                    rx.table.body(rx.foreach(ViewClientState.insp_movements, _view_issue_row)),
+                    variant="surface",
+                    width="100%",
                 ),
-                background_color=rx.color("accent", 9),
+                catalog_ui.load_more_button(
+                    ViewClientState.insp_movements_has_more,
+                    ViewClientState.load_more_issues,
+                ),
+                spacing="2",
+                width="100%",
             ),
-            rx.table.body(rx.foreach(ViewClientState.insp_movements, _view_issue_row)),
-            variant="surface",
-            width="100%",
+            catalog_ui.empty_state(
+                "Видач не знайдено",
+                "За цим клієнтом не знайдено документів за обраними типами.",
+                icon_name="arrow-left-right",
+            ),
         ),
-        catalog_ui.empty_state(
-            "Видач не знайдено",
-            "За цим клієнтом ще не оформлювались видачі чи повернення.",
-            icon_name="arrow-left-right",
-        ),
+        spacing="3",
+        width="100%",
+        align="stretch",
     )
 
     main_tab = titled_section(

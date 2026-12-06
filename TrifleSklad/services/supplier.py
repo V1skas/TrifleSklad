@@ -92,12 +92,23 @@ class SupplierService:
             print(f"[SupplierService][get_supplier_summary_stats][ERROR] {e}")
             raise
 
-    def get_supplier_admissions(
-        self, supplier_id: int, limit: int = 30
-    ) -> List[SupplierAdmissionRow]:
+    def get_supplier_admissions_page(
+        self,
+        supplier_id: int,
+        *,
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Tuple[List[SupplierAdmissionRow], bool]:
         try:
             with rx.session() as session:
-                admissions = SupplierDao.get_supplier_admissions(session, supplier_id, limit=limit)
+                admissions, has_more = SupplierDao.get_supplier_admissions_page(
+                    session,
+                    supplier_id,
+                    sort_specs=sort_specs,
+                    limit=limit,
+                    offset=offset,
+                )
                 summary_map = SupplierDao.get_admission_items_summary(
                     session, [adm.id for adm in admissions]
                 )
@@ -135,10 +146,16 @@ class SupplierService:
                             url=f"{routes.MOVEMENT_ADMISSIONS_VIEW_ID}{adm.id}",
                         )
                     )
-                return rows
+                return rows, has_more
         except Exception as e:
-            print(f"[SupplierService][get_supplier_admissions][ERROR] {e}")
+            print(f"[SupplierService][get_supplier_admissions_page][ERROR] {e}")
             raise
+
+    def get_supplier_admissions(
+        self, supplier_id: int, limit: int = 30
+    ) -> List[SupplierAdmissionRow]:
+        rows, _ = self.get_supplier_admissions_page(supplier_id, limit=limit, offset=0)
+        return rows
 
     @staticmethod
     def _delete_block_reason(supplier_id: int, session) -> str:

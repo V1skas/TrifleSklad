@@ -2,7 +2,7 @@ import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from sqlalchemy import case, exists, or_
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import aliased, joinedload, selectinload
 from sqlmodel import Session, func, select
 
 from TrifleSklad.dao.product_category import ProductCategoryDao
@@ -218,37 +218,96 @@ class ProductCatalogDao:
         }
 
     @staticmethod
-    def get_storage_breakdown(session: Session, catalog_id: int) -> List[Tuple]:
-        return list(
-            session.exec(
-                select(
-                    Storage.id,
-                    Storage.title,
-                    Storage.type,
-                    Owner.id,
-                    Owner.title,
-                    func.coalesce(func.sum(Product.count), 0.0),
-                    func.count(Product.id),
-                    func.sum(case((Product.excluded_from_accounting == True, 1), else_=0)),
-                )
-                .join(Storage, Storage.id == Product.id_storage)
-                .join(Owner, Owner.id == Product.id_owner)
-                .where(Product.id_product_catalog == catalog_id)
-                .where(Product.is_deleted == False)
-                .group_by(Storage.id, Storage.title, Storage.type, Owner.id, Owner.title)
-                .order_by(func.lower(Storage.title).asc(), func.lower(Owner.title).asc())
-            ).all()
+    def get_location_stats(
+        session: Session, catalog_id: int
+    ) -> List[Tuple[int, float, int, int]]:
+        """Розбивка активних одиниць позиції за типом місця зберігання:
+        [(storage_type, sum_count, units_count, excluded_count)]."""
+        rows = session.exec(
+            select(
+                Storage.type,
+                func.coalesce(func.sum(Product.count), 0.0),
+                func.count(Product.id),
+                func.sum(case((Product.excluded_from_accounting == True, 1), else_=0)),
+            )
+            .join(Storage, Storage.id == Product.id_storage)
+            .where(Product.id_product_catalog == catalog_id)
+            .where(Product.is_deleted == False)
+            .group_by(Storage.type)
+        ).all()
+        return [
+            (int(st_type), float(total or 0.0), int(u_cnt or 0), int(excl or 0))
+            for st_type, total, u_cnt, excl in rows
+        ]
+
+    @staticmethod
+    def get_storage_breakdown(
+        session: Session,
+        catalog_id: int,
+        *,
+        storage_types: Optional[Sequence[int]] = None,
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
+    ) -> List[Tuple]:
+        if storage_types is not None and len(storage_types) == 0:
+            return []
+
+        total_expr = func.coalesce(func.sum(Product.count), 0.0)
+        units_expr = func.count(Product.id)
+        excl_expr = func.sum(case((Product.excluded_from_accounting == True, 1), else_=0))
+
+        statement = (
+            select(
+                Storage.id,
+                Storage.title,
+                Storage.type,
+                Owner.id,
+                Owner.title,
+                total_expr,
+                units_expr,
+                excl_expr,
+            )
+            .join(Storage, Storage.id == Product.id_storage)
+            .join(Owner, Owner.id == Product.id_owner)
+            .where(Product.id_product_catalog == catalog_id)
+            .where(Product.is_deleted == False)
         )
+        if storage_types is not None:
+            statement = statement.where(Storage.type.in_(list(storage_types)))
+
+        statement = statement.group_by(
+            Storage.id, Storage.title, Storage.type, Owner.id, Owner.title
+        )
+        col_map = {
+            "storage_title": func.lower(Storage.title),
+            "storage_type": Storage.type,
+            "owner_title": func.lower(Owner.title),
+            "total_count": total_expr,
+            "units_count": units_expr,
+            "excluded_count": excl_expr,
+        }
+        statement = apply_sort_specs(
+            statement,
+            sort_specs,
+            col_map,
+            (func.lower(Storage.title).asc(), func.lower(Owner.title).asc()),
+        )
+        return list(session.exec(statement).all())
 
     @staticmethod
     def get_units_for_catalog(
         session: Session,
         catalog_id: int,
         storage_id: Optional[int] = None,
+        *,
+        storage_types: Optional[Sequence[int]] = None,
         search: Optional[str] = None,
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[Product], bool]:
+        if storage_types is not None and len(storage_types) == 0:
+            return [], False
+
         statement = (
             select(Product)
             .join(Storage, Storage.id == Product.id_storage)
@@ -261,6 +320,8 @@ class ProductCatalogDao:
             .where(Product.id_product_catalog == catalog_id)
             .where(Product.is_deleted == False)
         )
+        if storage_types is not None:
+            statement = statement.where(Storage.type.in_(list(storage_types)))
         if storage_id is not None and storage_id > 0:
             statement = statement.where(Product.id_storage == storage_id)
         term = normalize_search(search)
@@ -272,20 +333,43 @@ class ProductCatalogDao:
                     like_ci(Owner.title, term),
                 )
             )
-        statement = statement.order_by(Product.id.desc()).offset(offset).limit(limit + 1)
-        rows = list(session.exec(statement).unique().all())
+        col_map = {
+            "id": Product.id,
+            "serial_number": func.lower(func.coalesce(Product.serial_number, "")),
+            "count": Product.count,
+            "storage": func.lower(Storage.title),
+            "owner": func.lower(Owner.title),
+            "excluded": Product.excluded_from_accounting,
+        }
+        statement = apply_sort_specs(
+            statement,
+            sort_specs,
+            col_map,
+            (Product.id.desc(),),
+        )
+        rows = list(session.exec(statement.offset(offset).limit(limit + 1)).unique().all())
         has_more = len(rows) > limit
         return rows[:limit], has_more
 
     @staticmethod
-    def get_storage_options_for_catalog(session: Session, catalog_id: int) -> List[Tuple[str, str]]:
-        rows = session.exec(
+    def get_storage_options_for_catalog(
+        session: Session,
+        catalog_id: int,
+        *,
+        storage_types: Optional[Sequence[int]] = None,
+    ) -> List[Tuple[str, str]]:
+        if storage_types is not None and len(storage_types) == 0:
+            return []
+        statement = (
             select(Storage.id, Storage.title)
             .join(Product, Product.id_storage == Storage.id)
             .where(Product.id_product_catalog == catalog_id)
             .where(Product.is_deleted == False)
-            .distinct()
-            .order_by(func.lower(Storage.title).asc())
+        )
+        if storage_types is not None:
+            statement = statement.where(Storage.type.in_(list(storage_types)))
+        rows = session.exec(
+            statement.distinct().order_by(func.lower(Storage.title).asc())
         ).all()
         return [(title, str(sid)) for sid, title in rows]
 
@@ -372,23 +456,71 @@ class ProductCatalogDao:
         return total_count, total_pages, items
 
     @staticmethod
-    def get_recent_movements(
-        session: Session, catalog_id: int, limit: int = 20
-    ) -> List[Tuple[Movement, int]]:
-        rows = session.exec(
-            select(Movement, MovementProductsCatalog.count)
-            .join(MovementProductsCatalog, MovementProductsCatalog.id_movement == Movement.id)
+    def get_movements_page(
+        session: Session,
+        catalog_id: int,
+        *,
+        movement_types: Optional[Sequence[int]] = None,
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Tuple[List[Tuple[Movement, int]], bool]:
+        src_st = aliased(Storage)
+        dst_st = aliased(Storage)
+        qty_subq = (
+            select(func.coalesce(func.sum(MovementProductsCatalog.count), 0))
+            .where(MovementProductsCatalog.id_movement == Movement.id)
+            .where(MovementProductsCatalog.id_product_catalog == catalog_id)
+            .scalar_subquery()
+        )
+        has_catalog_subq = exists(
+            select(MovementProductsCatalog.id)
+            .where(MovementProductsCatalog.id_movement == Movement.id)
+            .where(MovementProductsCatalog.id_product_catalog == catalog_id)
+        )
+        statement = (
+            select(Movement, qty_subq)
+            .outerjoin(src_st, src_st.id == Movement.id_incoming_storage)
+            .outerjoin(dst_st, dst_st.id == Movement.id_destination_storage)
             .options(
                 joinedload(Movement.incoming_storage),
                 joinedload(Movement.destination_storage),
                 joinedload(Movement.incoming_owner),
                 joinedload(Movement.destination_owner),
             )
-            .where(MovementProductsCatalog.id_product_catalog == catalog_id)
-            .order_by(Movement.date.desc(), Movement.id.desc())
-            .limit(limit)
-        ).unique().all()
-        return [(m, int(cnt or 0)) for m, cnt in rows]
+            .where(has_catalog_subq)
+        )
+        if movement_types:
+            statement = statement.where(Movement.type.in_(list(movement_types)))
+        col_map = {
+            "id": Movement.id,
+            "type": Movement.type,
+            "date": Movement.date,
+            "route": (
+                func.lower(func.coalesce(src_st.title, "")),
+                func.lower(func.coalesce(dst_st.title, "")),
+            ),
+            "qty": qty_subq,
+            "status": Movement.status,
+        }
+        statement = apply_sort_specs(
+            statement,
+            sort_specs,
+            col_map,
+            (Movement.date.desc(), Movement.id.desc()),
+        )
+        rows = list(session.exec(statement.offset(offset).limit(limit + 1)).unique().all())
+        has_more = len(rows) > limit
+        return [(m, int(cnt or 0)) for m, cnt in rows[:limit]], has_more
+
+    @staticmethod
+    def get_recent_movements(
+        session: Session, catalog_id: int, limit: int = 20
+    ) -> List[Tuple[Movement, int]]:
+        rows, _ = ProductCatalogDao.get_movements_page(
+            session, catalog_id, limit=limit, offset=0
+        )
+        return rows
 
     @staticmethod
     def count_active_units(session: Session, catalog_id: int) -> int:

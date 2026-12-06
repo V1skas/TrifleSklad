@@ -10,7 +10,7 @@ from TrifleSklad.declared import (
     movements_status_list,
     movements_type_list,
 )
-from TrifleSklad.models import Movement, Product, ProductCatalog, ProductCategory
+from TrifleSklad.models import Movement, Product, ProductCatalog, ProductCategory, Storage
 from TrifleSklad.services.catalog_dto import BalancePositionRow, CatalogMovementRow
 
 
@@ -49,21 +49,60 @@ def unit_remain_text(unit: Product, catalog: Optional[ProductCatalog]) -> str:
     return f"{cnt}{unit_name}"
 
 
+def format_catalog_kpi_qty(
+    total_qty: float, units_cnt: int, divisible: bool, unit: str
+) -> str:
+    """Форматує значення для верхніх KPI-карток позиції ТМЦ:
+    - для подільного товару: `3 шт (250 м)`
+    - для неподільного товару: `5 шт`
+    """
+    unit_clean = (unit or "").strip()
+    amt = format_amount(total_qty)
+    if divisible:
+        inner = f"{amt} {unit_clean}".strip()
+        return f"{int(units_cnt)} шт ({inner})"
+    return f"{amt} {unit_clean}".strip()
+
+
+def toggle_sort_specs(
+    current_specs: Sequence[Tuple[str, str]],
+    column: str,
+    default_specs: Sequence[Tuple[str, str]],
+) -> List[Tuple[str, str]]:
+    """Цикл мульти-сортування за колонкою: ASC -> DESC -> зняття (фолбек на default)."""
+    specs = list(current_specs)
+    default = list(default_specs)
+    if specs == default and (not default or column != default[0][0]):
+        return [(column, "asc")]
+    col_idx = next((i for i, (c, _) in enumerate(specs) if c == column), None)
+    if col_idx is None:
+        specs.append((column, "asc"))
+    else:
+        current_dir = specs[col_idx][1]
+        if current_dir == "asc":
+            specs[col_idx] = (column, "desc")
+        else:
+            specs.pop(col_idx)
+    return specs if specs else list(default)
+
+
 def apply_sort_specs(
     statement,
     sort_specs: Optional[Sequence[Tuple[str, str]]],
     column_map: Dict[str, Any],
     default_order: Tuple[Any, ...],
 ):
-    """Додає ORDER BY за списком пар (column_key, 'asc'|'desc') із безпечним фолбэком."""
+    """Додає ORDER BY за списком пар (column_key, 'asc'|'desc') із детермінованим tie-breaker."""
     clauses: List[Any] = []
     for col_key, direction in sort_specs or []:
         col_expr = column_map.get(col_key)
         if col_expr is None:
             continue
-        clauses.append(col_expr.desc() if direction == "desc" else col_expr.asc())
+        exprs = col_expr if isinstance(col_expr, tuple) else (col_expr,)
+        for expr in exprs:
+            clauses.append(expr.desc() if direction == "desc" else expr.asc())
     if clauses:
-        return statement.order_by(*clauses)
+        return statement.order_by(*clauses, *default_order)
     return statement.order_by(*default_order)
 
 
@@ -128,16 +167,24 @@ def query_balance_positions(
     *,
     owner_id: Optional[int] = None,
     storage_id: Optional[int] = None,
+    storage_types: Optional[Sequence[int]] = None,
     search: Optional[str] = None,
+    sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
     limit: int = 50,
     offset: int = 0,
 ) -> Tuple[List[BalancePositionRow], bool]:
     """Повертає агреговані позиції каталогу на балансі власника або об'єкта/клієнта."""
+    if storage_types is not None and len(storage_types) == 0:
+        return [], False
+
     peer_expr = (
         func.count(func.distinct(col(Product.id_storage)))
         if owner_id is not None
         else func.count(func.distinct(col(Product.id_owner)))
     )
+    total_sum_expr = func.coalesce(func.sum(col(Product.count)), 0.0)
+    excl_sum_expr = func.sum(case((col(Product.excluded_from_accounting) == True, 1), else_=0))
+
     stmt = (
         sa_select(
             col(ProductCatalog.id),
@@ -148,15 +195,19 @@ def query_balance_positions(
             col(ProductCatalog.capacity),
             col(ProductCatalog.no_fixed_capacity),
             col(ProductCategory.title),
-            func.coalesce(func.sum(col(Product.count)), 0.0),
+            total_sum_expr,
             func.count(col(Product.id)),
             peer_expr,
-            func.sum(case((col(Product.excluded_from_accounting) == True, 1), else_=0)),
+            excl_sum_expr,
         )
         .join(ProductCatalog, col(ProductCatalog.id) == col(Product.id_product_catalog))
         .outerjoin(ProductCategory, col(ProductCategory.id) == col(ProductCatalog.id_category))
         .where(col(Product.is_deleted) == False)
     )
+    if storage_types is not None:
+        stmt = stmt.join(Storage, col(Storage.id) == col(Product.id_storage)).where(
+            col(Storage.type).in_(list(storage_types))
+        )
     if owner_id is not None:
         stmt = stmt.where(col(Product.id_owner) == owner_id)
     if storage_id is not None:
@@ -172,21 +223,30 @@ def query_balance_positions(
             )
         )
 
-    stmt = (
-        stmt.group_by(
-            col(ProductCatalog.id),
-            col(ProductCatalog.title),
-            col(ProductCatalog.unit),
-            col(ProductCatalog.uniq),
-            col(ProductCatalog.divisible),
-            col(ProductCatalog.capacity),
-            col(ProductCatalog.no_fixed_capacity),
-            col(ProductCategory.title),
-        )
-        .order_by(func.lower(col(ProductCatalog.title)).asc(), col(ProductCatalog.id).asc())
-        .offset(offset)
-        .limit(limit + 1)
+    stmt = stmt.group_by(
+        col(ProductCatalog.id),
+        col(ProductCatalog.title),
+        col(ProductCatalog.unit),
+        col(ProductCatalog.uniq),
+        col(ProductCatalog.divisible),
+        col(ProductCatalog.capacity),
+        col(ProductCatalog.no_fixed_capacity),
+        col(ProductCategory.title),
     )
+    col_map = {
+        "title": func.lower(col(ProductCatalog.title)),
+        "category": func.lower(func.coalesce(col(ProductCategory.title), "")),
+        "params": (col(ProductCatalog.uniq), col(ProductCatalog.divisible), excl_sum_expr),
+        "total_stock": total_sum_expr,
+        "peers_count": peer_expr,
+    }
+    stmt = apply_sort_specs(
+        stmt,
+        sort_specs,
+        col_map,
+        (func.lower(col(ProductCatalog.title)).asc(), col(ProductCatalog.id).asc()),
+    )
+    stmt = stmt.offset(offset).limit(limit + 1)
 
     raw_rows = list(session.execute(stmt).all())
     has_more = len(raw_rows) > limit

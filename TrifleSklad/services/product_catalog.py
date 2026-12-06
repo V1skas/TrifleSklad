@@ -10,10 +10,16 @@ from TrifleSklad.audit.actions.product_catalog import (
     ProductCatalogUpdated,
 )
 from TrifleSklad.dao.product_catalog import ProductCatalogDao
-from TrifleSklad.declared import format_amount, format_transferred_qty, storage_type_list
+from TrifleSklad.declared import (
+    StorageType,
+    format_amount,
+    format_transferred_qty,
+    storage_type_list,
+)
 from TrifleSklad.models import ProductCatalog
 from TrifleSklad.services._catalog_helpers import (
     build_movement_row,
+    format_catalog_kpi_qty,
     format_reasons_message,
     unit_remain_text,
 )
@@ -21,6 +27,7 @@ from TrifleSklad.services.catalog_dto import (
     CatalogMovementRow,
     CatalogProductRow,
     CatalogUnitRow,
+    ProductSummaryStats,
     StorageBreakdownRow,
     UnitDetailRow,
 )
@@ -192,7 +199,7 @@ class ProductCatalogService:
             raise
 
     def get_catalog_summary_stats(self, catalog_id: int) -> Tuple[str, int, int, int]:
-        """Агреговані KPI однієї позиції для 360°-картки: (stock_label, units_cnt, storages_cnt, excluded_cnt)."""
+        """Агреговані KPI однієї позиції: (stock_label, units_cnt, storages_cnt, excluded_cnt)."""
         try:
             with rx.session() as session:
                 item = ProductCatalogDao.get_by_id(catalog_id, session, with_del=True)
@@ -207,11 +214,63 @@ class ProductCatalogService:
             print(f"[ProductCatalogService][get_catalog_summary_stats][ERROR] {e}")
             raise
 
-    def get_storage_breakdown(self, catalog_id: int) -> List[StorageBreakdownRow]:
+    def get_catalog_kpi_stats(self, catalog_id: int) -> ProductSummaryStats:
+        """5 KPI-показників 360°-картки позиції ТМЦ з розбивкою за місцями зберігання."""
+        try:
+            with rx.session() as session:
+                item = ProductCatalogDao.get_by_id(catalog_id, session, with_del=True)
+                unit_str = (item.unit or "").strip() if item is not None else ""
+                divisible = bool(item.divisible) if item is not None else False
+                by_type = {
+                    st_type: (total, u_cnt, excl_cnt)
+                    for st_type, total, u_cnt, excl_cnt in ProductCatalogDao.get_location_stats(
+                        session, catalog_id
+                    )
+                }
+
+                tot_qty = sum(v[0] for v in by_type.values())
+                tot_units = sum(v[1] for v in by_type.values())
+                tot_excl = sum(v[2] for v in by_type.values())
+
+                wh_qty, wh_units, _ = by_type.get(StorageType.WAREHOUSE, (0.0, 0, 0))
+                site_qty = (
+                    by_type.get(StorageType.TECHNICAL_SITE, (0.0, 0, 0))[0]
+                    + by_type.get(StorageType.DEPARTMENT, (0.0, 0, 0))[0]
+                )
+                site_units = (
+                    by_type.get(StorageType.TECHNICAL_SITE, (0.0, 0, 0))[1]
+                    + by_type.get(StorageType.DEPARTMENT, (0.0, 0, 0))[1]
+                )
+                cl_qty, cl_units, _ = by_type.get(StorageType.CLIENT, (0.0, 0, 0))
+
+                return ProductSummaryStats(
+                    total_label=format_catalog_kpi_qty(tot_qty, tot_units, divisible, unit_str),
+                    warehouse_label=format_catalog_kpi_qty(wh_qty, wh_units, divisible, unit_str),
+                    sites_label=format_catalog_kpi_qty(site_qty, site_units, divisible, unit_str),
+                    clients_label=format_catalog_kpi_qty(cl_qty, cl_units, divisible, unit_str),
+                    excluded_label=f"{tot_excl} од.",
+                    excluded_count=tot_excl,
+                )
+        except Exception as e:
+            print(f"[ProductCatalogService][get_catalog_kpi_stats][ERROR] {e}")
+            raise
+
+    def get_storage_breakdown(
+        self,
+        catalog_id: int,
+        *,
+        storage_types: Optional[Sequence[int]] = None,
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
+    ) -> List[StorageBreakdownRow]:
         try:
             with rx.session() as session:
                 catalog = ProductCatalogDao.get_by_id(catalog_id, session, with_del=True)
-                raw_rows = ProductCatalogDao.get_storage_breakdown(session, catalog_id)
+                raw_rows = ProductCatalogDao.get_storage_breakdown(
+                    session,
+                    catalog_id,
+                    storage_types=storage_types,
+                    sort_specs=sort_specs,
+                )
                 unit_str = (catalog.unit or "").strip() if catalog is not None else ""
                 result: List[StorageBreakdownRow] = []
                 for sid, st_title, st_type, oid, o_title, total_cnt, units_cnt, excl_cnt in raw_rows:
@@ -227,7 +286,7 @@ class ProductCatalogService:
                         u_label = str(int(units_cnt or 0))
                     base_url = (
                         routes.CATALOG_CLIENTS_VIEW_ID
-                        if st_type == 4
+                        if st_type == StorageType.CLIENT
                         else routes.CATALOG_STORAGES_VIEW_ID
                     )
                     result.append(
@@ -250,10 +309,17 @@ class ProductCatalogService:
             print(f"[ProductCatalogService][get_storage_breakdown][ERROR] {e}")
             raise
 
-    def get_storage_options_for_catalog(self, catalog_id: int) -> List[Tuple[str, str]]:
+    def get_storage_options_for_catalog(
+        self,
+        catalog_id: int,
+        *,
+        storage_types: Optional[Sequence[int]] = None,
+    ) -> List[Tuple[str, str]]:
         try:
             with rx.session() as session:
-                return ProductCatalogDao.get_storage_options_for_catalog(session, catalog_id)
+                return ProductCatalogDao.get_storage_options_for_catalog(
+                    session, catalog_id, storage_types=storage_types
+                )
         except Exception as e:
             print(f"[ProductCatalogService][get_storage_options_for_catalog][ERROR] {e}")
             raise
@@ -262,7 +328,10 @@ class ProductCatalogService:
         self,
         catalog_id: int,
         storage_id: Optional[int] = None,
+        *,
+        storage_types: Optional[Sequence[int]] = None,
         search: str = "",
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[UnitDetailRow], bool]:
@@ -272,7 +341,9 @@ class ProductCatalogService:
                     session,
                     catalog_id,
                     storage_id=storage_id,
+                    storage_types=storage_types,
                     search=search,
+                    sort_specs=sort_specs,
                     limit=limit,
                     offset=offset,
                 )
@@ -301,14 +372,33 @@ class ProductCatalogService:
             print(f"[ProductCatalogService][get_units_for_catalog][ERROR] {e}")
             raise
 
-    def get_recent_movements(self, catalog_id: int, limit: int = 20) -> List[CatalogMovementRow]:
+    def get_movements_page(
+        self,
+        catalog_id: int,
+        *,
+        movement_types: Optional[Sequence[int]] = None,
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Tuple[List[CatalogMovementRow], bool]:
         try:
             with rx.session() as session:
-                raw = ProductCatalogDao.get_recent_movements(session, catalog_id, limit=limit)
-                return [build_movement_row(m, qty_label=f"{cnt} поз.") for m, cnt in raw]
+                raw, has_more = ProductCatalogDao.get_movements_page(
+                    session,
+                    catalog_id,
+                    movement_types=movement_types,
+                    sort_specs=sort_specs,
+                    limit=limit,
+                    offset=offset,
+                )
+                return [build_movement_row(m, qty_label=f"{cnt} поз.") for m, cnt in raw], has_more
         except Exception as e:
-            print(f"[ProductCatalogService][get_recent_movements][ERROR] {e}")
+            print(f"[ProductCatalogService][get_movements_page][ERROR] {e}")
             raise
+
+    def get_recent_movements(self, catalog_id: int, limit: int = 20) -> List[CatalogMovementRow]:
+        rows, _ = self.get_movements_page(catalog_id, limit=limit, offset=0)
+        return rows
 
     @staticmethod
     def _delete_block_reason(catalog_id: int, session) -> str:

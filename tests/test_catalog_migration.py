@@ -467,8 +467,8 @@ def test_catalog_hub_rbac_filtering_and_attention(session, rx_session, places):
     limited = {str(Action.SUPPLIERS_LIST)}
     counts_limited = hub.get_overview_counts(limited)
     assert set(counts_limited.keys()) == {"suppliers"}
-    zero_lim, zero_tot_lim, excl_lim = hub.get_attention_summary(limited)
-    assert zero_lim == [] and zero_tot_lim == 0 and excl_lim == 0
+    zero_lim, zero_tot_lim = hub.get_attention_summary(limited)
+    assert zero_lim == [] and zero_tot_lim == 0
     hits_lim = hub.global_search("SN-HUB-01", limited)
     assert hits_lim == []
 
@@ -480,10 +480,9 @@ def test_catalog_hub_rbac_filtering_and_attention(session, rx_session, places):
         str(Action.STORAGE_LIST),
         str(Action.REPORTS_UNITS),
     }
-    zero_full, zero_tot_full, excl_full = hub.get_attention_summary(full)
+    zero_full, zero_tot_full = hub.get_attention_summary(full)
     assert zero_tot_full == 1
     assert zero_full[0].id == p_zero.id
-    assert excl_full == 1
 
     hits_sn = hub.global_search("SN-HUB-01", full)
     assert len(hits_sn) == 1
@@ -793,5 +792,352 @@ def test_lookup_row_click_rbac_dispatch(monkeypatch):
     app.user_actions = [str(Action.NDS_RATES_LIST), str(Action.NDS_RATES_EDIT)]
     nds.on_row_click(3, "ПДВ 20%")
     assert nds.form_open is True and nds.form_mode == "edit" and nds.form_id == 3
+
+
+def test_product_view_kpi_cards_divisible_and_indivisible(session, rx_session, places):
+    wh1, _wh2, site, owner1, _owner2 = places
+    dept = models.Storage(
+        type=StorageType.DEPARTMENT,
+        title="Монтажний відділ",
+        id_responsible=1,
+    )
+    client = models.Storage(
+        type=StorageType.CLIENT,
+        title="Клієнт Альфа",
+        id_responsible=1,
+    )
+    session.add_all([dept, client])
+    session.flush()
+
+    cat = ProductCategoryService().add_one(models.ProductCategory(title="Тест KPI"), "admin")
+    prod_svc = ProductCatalogService()
+
+    cable = prod_svc.add_one(
+        models.ProductCatalog(
+            title="Кабель KPI",
+            unit="м",
+            divisible=True,
+            capacity=100.0,
+            id_category=cat.id,
+        ),
+        "admin",
+    )
+    router = prod_svc.add_one(
+        models.ProductCatalog(
+            title="Роутер KPI",
+            unit="шт",
+            uniq=True,
+            divisible=False,
+            id_category=cat.id,
+        ),
+        "admin",
+    )
+    empty_prod = prod_svc.add_one(
+        models.ProductCatalog(
+            title="Порожній подільний",
+            unit="м",
+            divisible=True,
+            capacity=50.0,
+            id_category=cat.id,
+        ),
+        "admin",
+    )
+
+    make_unit(session, cable, wh1, owner1, count=100.0)
+    make_unit(session, cable, wh1, owner1, count=75.0)
+    u_cable_site = make_unit(session, cable, site, owner1, count=25.0)
+    u_cable_site.excluded_from_accounting = True
+    make_unit(session, cable, dept, owner1, count=50.0)
+    make_unit(session, cable, client, owner1, count=50.0)
+
+    make_unit(session, router, wh1, owner1, count=1.0, serial="KPI-1")
+    u_r_wh2 = make_unit(session, router, wh1, owner1, count=1.0, serial="KPI-2")
+    u_r_wh2.excluded_from_accounting = True
+    make_unit(session, router, dept, owner1, count=1.0, serial="KPI-3")
+    make_unit(session, router, client, owner1, count=1.0, serial="KPI-4")
+    session.add_all([u_cable_site, u_r_wh2])
+    session.commit()
+
+    kpi_cable = prod_svc.get_catalog_kpi_stats(cable.id)
+    assert kpi_cable.total_label == "5 шт (300 м)"
+    assert kpi_cable.warehouse_label == "2 шт (175 м)"
+    assert kpi_cable.sites_label == "2 шт (75 м)"
+    assert kpi_cable.clients_label == "1 шт (50 м)"
+    assert kpi_cable.excluded_label == "1 од."
+    assert kpi_cable.excluded_count == 1
+
+    kpi_router = prod_svc.get_catalog_kpi_stats(router.id)
+    assert kpi_router.total_label == "4 шт"
+    assert kpi_router.warehouse_label == "2 шт"
+    assert kpi_router.sites_label == "1 шт"
+    assert kpi_router.clients_label == "1 шт"
+    assert kpi_router.excluded_label == "1 од."
+
+    kpi_empty = prod_svc.get_catalog_kpi_stats(empty_prod.id)
+    assert kpi_empty.total_label == "0 шт (0 м)"
+    assert kpi_empty.warehouse_label == "0 шт (0 м)"
+    assert kpi_empty.sites_label == "0 шт (0 м)"
+    assert kpi_empty.clients_label == "0 шт (0 м)"
+    assert kpi_empty.excluded_label == "0 од."
+
+
+def test_product_and_owner_storage_type_filters_and_multicolumn_sort(session, rx_session, places):
+    wh1, _wh2, site, owner1, owner2 = places
+    client = models.Storage(type=StorageType.CLIENT, title="Клієнт Сорт", id_responsible=1)
+    session.add(client)
+    session.flush()
+
+    cat = ProductCategoryService().add_one(models.ProductCategory(title="Мережа"), "admin")
+    prod_svc = ProductCatalogService()
+    owner_svc = OwnerService()
+
+    sw = prod_svc.add_one(
+        models.ProductCatalog(title="Комутатор", unit="шт", uniq=True, id_category=cat.id),
+        "admin",
+    )
+    patch = prod_svc.add_one(
+        models.ProductCatalog(title="Адаптер", unit="шт", id_category=cat.id),
+        "admin",
+    )
+
+    make_unit(session, sw, wh1, owner2, count=1.0, serial="SN-B")
+    make_unit(session, sw, wh1, owner1, count=1.0, serial="SN-A")
+    make_unit(session, sw, site, owner1, count=1.0, serial="SN-S")
+    make_unit(session, sw, client, owner1, count=1.0, serial="SN-C")
+    make_unit(session, patch, wh1, owner1, count=1.0)
+    make_unit(session, patch, wh1, owner1, count=1.0)
+    make_unit(session, patch, client, owner1, count=1.0)
+    session.commit()
+
+    # Позиція ТМЦ: фільтр за замовчуванням [WAREHOUSE] + порожній вибір + мульти-сорт
+    bd_wh = prod_svc.get_storage_breakdown(sw.id, storage_types=[StorageType.WAREHOUSE])
+    assert len(bd_wh) == 2
+    assert all(r.storage_type == StorageType.WAREHOUSE for r in bd_wh)
+
+    assert prod_svc.get_storage_breakdown(sw.id, storage_types=[]) == []
+
+    bd_all_sorted = prod_svc.get_storage_breakdown(
+        sw.id,
+        storage_types=[StorageType.WAREHOUSE, StorageType.TECHNICAL_SITE, StorageType.CLIENT],
+        sort_specs=[("storage_type", "desc"), ("owner_title", "asc")],
+    )
+    assert [r.storage_type for r in bd_all_sorted] == [
+        StorageType.CLIENT,
+        StorageType.TECHNICAL_SITE,
+        StorageType.WAREHOUSE,
+        StorageType.WAREHOUSE,
+    ]
+    assert bd_all_sorted[2].owner_title == owner1.title
+    assert bd_all_sorted[3].owner_title == owner2.title
+
+    opts_wh = prod_svc.get_storage_options_for_catalog(sw.id, storage_types=[StorageType.WAREHOUSE])
+    assert [sid for _t, sid in opts_wh] == [str(wh1.id)]
+
+    units_wh, _ = prod_svc.get_units_for_catalog(
+        sw.id,
+        storage_types=[StorageType.WAREHOUSE],
+        sort_specs=[("owner", "asc"), ("serial_number", "asc")],
+    )
+    assert [u.serial_number for u in units_wh] == ["SN-A", "SN-B"]
+
+    # Власник: фільтр типів місць + мульти-сорт у позиціях, одиницях і за об'єктами
+    pos_wh, _ = owner_svc.get_owner_positions(
+        owner1.id,
+        storage_types=[StorageType.WAREHOUSE],
+        sort_specs=[("total_stock", "desc"), ("title", "asc")],
+    )
+    assert [(p.title, p.total_stock) for p in pos_wh] == [("Адаптер", 2.0), ("Комутатор", 1.0)]
+    assert owner_svc.get_owner_positions(owner1.id, storage_types=[]) == ([], False)
+
+    own_units_cl, _ = owner_svc.get_owner_units(
+        owner1.id,
+        storage_types=[StorageType.CLIENT],
+        sort_specs=[("title", "asc"), ("serial_number", "desc")],
+    )
+    assert [u.catalog_title for u in own_units_cl] == ["Адаптер", "Комутатор"]
+
+    own_bd = owner_svc.get_owner_storage_breakdown(
+        owner1.id,
+        storage_types=[StorageType.WAREHOUSE, StorageType.CLIENT],
+        sort_specs=[("units_count", "desc"), ("storage_title", "asc")],
+    )
+    assert [(r.storage_id, r.units_count) for r in own_bd] == [(wh1.id, 3), (client.id, 2)]
+
+
+def test_movements_type_filter_and_client_supplier_view_sorting(session, rx_session, places, monkeypatch):
+    import reflex as rx
+
+    from TrifleSklad.states.product import ViewProductsState
+
+    wh1, wh2, site, owner1, _owner2 = places
+    client = models.Storage(type=StorageType.CLIENT, title="Клієнт Движ", id_responsible=1)
+    sup = SupplierService().add_one(models.Supplier(title="Постачальник Сорт"), "admin")
+    pt1 = PaymentTypeService().add_one(models.PaymentType(title="Готівка Сорт"), "admin")
+    pt2 = PaymentTypeService().add_one(models.PaymentType(title="Аванс Сорт"), "admin")
+    nds = NdsRateService().add_one(models.NDSRate(title="ПДВ 20%", rate=20.0), "admin")
+    session.add(client)
+    session.flush()
+
+    cat = ProductCategoryService().add_one(models.ProductCategory(title="Обладнання"), "admin")
+    prod_svc = ProductCatalogService()
+    st_svc = StorageService()
+    sup_svc = SupplierService()
+
+    item = prod_svc.add_one(
+        models.ProductCatalog(title="Термінал", unit="шт", uniq=True, id_category=cat.id),
+        "admin",
+    )
+    u1 = make_unit(session, item, client, owner1, count=1.0, serial="SN-101")
+    u2 = make_unit(session, item, client, owner1, count=1.0, serial="SN-102")
+    u3 = make_unit(session, item, wh1, owner1, count=1.0, serial="SN-103")
+
+    m_mov = make_movement(
+        session,
+        MovementsType.MOVEMENT,
+        [u3],
+        incoming_storage=wh1,
+        incoming_owner=owner1,
+        destination_storage=wh2,
+        destination_owner=owner1,
+        date="2026-12-01",
+    )
+    m_iss = make_movement(
+        session,
+        MovementsType.ISSUE,
+        [u3],
+        incoming_storage=wh1,
+        incoming_owner=owner1,
+        destination_storage=site,
+        destination_owner=owner1,
+        date="2026-12-02",
+    )
+    m_cl1 = make_movement(
+        session,
+        MovementsType.CLIENT_ISSUE,
+        [u1],
+        incoming_storage=wh1,
+        incoming_owner=owner1,
+        destination_storage=client,
+        destination_owner=owner1,
+        date="2026-12-03",
+    )
+    session.add(
+        models.ClientIssue(
+            id=m_cl1.id,
+            id_recipient=1,
+            contract_number="ДГ-200",
+            installation_address="вул. Б",
+        )
+    )
+    m_cl2 = make_movement(
+        session,
+        MovementsType.CLIENT_ISSUE,
+        [u2],
+        incoming_storage=wh1,
+        incoming_owner=owner1,
+        destination_storage=client,
+        destination_owner=owner1,
+        date="2026-12-04",
+    )
+    session.add(
+        models.ClientIssue(
+            id=m_cl2.id,
+            id_recipient=1,
+            contract_number="ДГ-100",
+            installation_address="вул. А",
+        )
+    )
+    m_ret = make_movement(
+        session,
+        MovementsType.RETURN,
+        [u1],
+        incoming_storage=client,
+        incoming_owner=owner1,
+        destination_storage=wh1,
+        destination_owner=owner1,
+        date="2026-12-05",
+    )
+
+    adm1 = make_movement(
+        session,
+        MovementsType.ADMISSION,
+        [u1],
+        destination_storage=wh1,
+        destination_owner=owner1,
+        date="2026-12-01",
+    )
+    adm1.total_cost = 500.0
+    adm2 = make_movement(
+        session,
+        MovementsType.ADMISSION,
+        [u2],
+        destination_storage=wh1,
+        destination_owner=owner1,
+        date="2026-12-02",
+    )
+    adm2.total_cost = 250.0
+    session.add_all([adm1, adm2])
+    session.add_all(
+        [
+            models.Admission(
+                id=adm1.id,
+                id_payment_type=pt1.id,
+                id_supplier=sup.id,
+                id_nds_rate=nds.id,
+                invoice_number="INV-B",
+            ),
+            models.Admission(
+                id=adm2.id,
+                id_payment_type=pt2.id,
+                id_supplier=sup.id,
+                id_nds_rate=nds.id,
+                invoice_number="INV-A",
+            ),
+        ]
+    )
+    session.commit()
+    assert m_mov.id > 0 and m_iss.id > 0 and m_ret.id > 0
+
+    # Фільтр рухів товару + сортування
+    mov_only_issue, _ = prod_svc.get_movements_page(
+        item.id, movement_types=[MovementsType.ISSUE, MovementsType.RETURN], sort_specs=[("date", "asc")]
+    )
+    assert [r.id for r in mov_only_issue] == [m_iss.id, m_ret.id]
+
+    # Фільтр рухів об'єкта та видач клієнта
+    wh_movs, _ = st_svc.get_storage_movements_page(
+        wh1.id, movement_types=[MovementsType.ADMISSION], sort_specs=[("date", "asc")]
+    )
+    assert [r.id for r in wh_movs] == [adm1.id, adm2.id]
+
+    cl_ret, _ = st_svc.get_storage_movements_page(
+        client.id, only_client_issues=True, movement_types=[MovementsType.RETURN]
+    )
+    assert [r.id for r in cl_ret] == [m_ret.id]
+
+    # Сортування пристроїв клієнта за договором та адресою монтажу
+    devs_sorted, _ = st_svc.get_client_devices(
+        client.id, sort_specs=[("contract_number", "asc")]
+    )
+    assert [d.contract_number for d in devs_sorted] == ["ДГ-100", "ДГ-200"]
+
+    # Сортування постачань постачальника за сумою / оплатою
+    adms_sorted, _ = sup_svc.get_supplier_admissions_page(
+        sup.id, sort_specs=[("payment_type", "asc"), ("total_cost", "desc")]
+    )
+    assert [a.invoice_number for a in adms_sorted] == ["INV-A", "INV-B"]
+
+    # Цикл перемикання мульти-сортування у CatalogViewMixin
+    monkeypatch.setattr(ViewProductsState, "_on_table_sort_changed", lambda self, tbl: None)
+    root = rx.State(_reflex_internal_init=True)
+    vp = root.get_substate(ViewProductsState.get_full_name().split("."))
+    vp._reset_view_filters_and_sorts()
+    vp.toggle_table_sort("stocks", "total_count")
+    assert vp._get_table_sort("stocks") == [("total_count", "asc")]
+    vp.toggle_table_sort("stocks", "owner_title")
+    assert vp._get_table_sort("stocks") == [("total_count", "asc"), ("owner_title", "asc")]
+    assert vp.multi_sort_has_multiple["stocks"] is True
+    assert vp.multi_sort_indices["stocks:owner_title"] == 2
+
 
 

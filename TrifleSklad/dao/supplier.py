@@ -10,6 +10,8 @@ from TrifleSklad.models import (
     Admission,
     Movement,
     MovementProductsCatalog,
+    NDSRate,
+    PaymentType,
     Posting,
     ProductCatalog,
     Supplier,
@@ -158,25 +160,59 @@ class SupplierDao:
         }
 
     @staticmethod
+    def get_supplier_admissions_page(
+        session: Session,
+        supplier_id: int,
+        *,
+        sort_specs: Optional[Sequence[Tuple[str, str]]] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Tuple[List[Admission], bool]:
+        items_cnt_subq = (
+            select(func.count(MovementProductsCatalog.id))
+            .where(MovementProductsCatalog.id_movement == Admission.id)
+            .scalar_subquery()
+        )
+        statement = (
+            select(Admission)
+            .join(Movement, Movement.id == Admission.id)
+            .outerjoin(PaymentType, PaymentType.id == Admission.id_payment_type)
+            .outerjoin(NDSRate, NDSRate.id == Admission.id_nds_rate)
+            .options(
+                joinedload(Admission.movement),
+                joinedload(Admission.payment_type),
+                joinedload(Admission.nds_rate),
+            )
+            .where(Admission.id_supplier == supplier_id)
+        )
+        col_map = {
+            "id": Admission.id,
+            "date": Movement.date,
+            "invoice_number": func.lower(func.coalesce(Admission.invoice_number, "")),
+            "payment_type": func.lower(func.coalesce(PaymentType.title, "")),
+            "nds": func.coalesce(NDSRate.rate, -1.0),
+            "total_cost": func.coalesce(Movement.total_cost, 0.0),
+            "items_count": items_cnt_subq,
+            "status": Movement.status,
+        }
+        statement = apply_sort_specs(
+            statement,
+            sort_specs,
+            col_map,
+            (Movement.date.desc(), Admission.id.desc()),
+        )
+        rows = list(session.exec(statement.offset(offset).limit(limit + 1)).unique().all())
+        has_more = len(rows) > limit
+        return rows[:limit], has_more
+
+    @staticmethod
     def get_supplier_admissions(
         session: Session, supplier_id: int, limit: int = 30
     ) -> List[Admission]:
-        return list(
-            session.exec(
-                select(Admission)
-                .join(Movement, Movement.id == Admission.id)
-                .options(
-                    joinedload(Admission.movement),
-                    joinedload(Admission.payment_type),
-                    joinedload(Admission.nds_rate),
-                )
-                .where(Admission.id_supplier == supplier_id)
-                .order_by(Movement.date.desc(), Movement.id.desc())
-                .limit(limit)
-            )
-            .unique()
-            .all()
+        rows, _ = SupplierDao.get_supplier_admissions_page(
+            session, supplier_id, limit=limit, offset=0
         )
+        return rows
 
     @staticmethod
     def get_admission_items_summary(

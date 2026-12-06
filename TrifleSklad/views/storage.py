@@ -684,11 +684,11 @@ def view_page_content() -> rx.Component:
             rx.table.root(
                 rx.table.header(
                     rx.table.row(
-                        rx.table.column_header_cell("Позиція ТМЦ", align="left", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Категорія", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Параметри", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Залишок", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Власників", color=rx.color("accent", 2)),
+                        catalog_ui.table_sortable_header("Позиція ТМЦ", "positions", "title", ViewStorageState, align="left"),
+                        catalog_ui.table_sortable_header("Категорія", "positions", "category", ViewStorageState),
+                        catalog_ui.table_sortable_header("Параметри", "positions", "params", ViewStorageState),
+                        catalog_ui.table_sortable_header("Залишок", "positions", "total_stock", ViewStorageState),
+                        catalog_ui.table_sortable_header("Власників", "positions", "peers_count", ViewStorageState),
                         align="center",
                     ),
                     background_color=rx.color("accent", 9),
@@ -717,12 +717,12 @@ def view_page_content() -> rx.Component:
             rx.table.root(
                 rx.table.header(
                     rx.table.row(
-                        rx.table.column_header_cell("ID", color=rx.color("accent", 2), width="1%"),
-                        rx.table.column_header_cell("Позиція ТМЦ", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Серійний номер", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Залишок", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Власник", color=rx.color("accent", 2)),
-                        rx.table.column_header_cell("Облік", color=rx.color("accent", 2)),
+                        catalog_ui.table_sortable_header("ID", "units", "id", ViewStorageState, width="1%"),
+                        catalog_ui.table_sortable_header("Позиція ТМЦ", "units", "title", ViewStorageState),
+                        catalog_ui.table_sortable_header("Серійний номер", "units", "serial_number", ViewStorageState),
+                        catalog_ui.table_sortable_header("Залишок", "units", "count", ViewStorageState),
+                        catalog_ui.table_sortable_header("Власник", "units", "owner", ViewStorageState),
+                        catalog_ui.table_sortable_header("Облік", "units", "excluded", ViewStorageState),
                         align="center",
                     ),
                     background_color=rx.color("accent", 9),
@@ -777,29 +777,43 @@ def view_page_content() -> rx.Component:
         align="stretch",
     )
 
-    movements_tab = rx.cond(
-        ViewStorageState.insp_movements.length() > 0,
-        rx.table.root(
-            rx.table.header(
-                rx.table.row(
-                    rx.table.column_header_cell("№", color=rx.color("accent", 2), width="1%"),
-                    rx.table.column_header_cell("Тип", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Дата", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Маршрут", color=rx.color("accent", 2)),
-                    rx.table.column_header_cell("Статус", color=rx.color("accent", 2)),
-                    align="center",
+    movements_tab = rx.vstack(
+        catalog_ui.movement_types_filter_bar(ViewStorageState),
+        rx.cond(
+            ViewStorageState.insp_movements.length() > 0,
+            rx.vstack(
+                rx.table.root(
+                    rx.table.header(
+                        rx.table.row(
+                            catalog_ui.table_sortable_header("№", "movements", "id", ViewStorageState, width="1%"),
+                            catalog_ui.table_sortable_header("Тип", "movements", "type", ViewStorageState),
+                            catalog_ui.table_sortable_header("Дата", "movements", "date", ViewStorageState),
+                            catalog_ui.table_sortable_header("Маршрут", "movements", "route", ViewStorageState),
+                            catalog_ui.table_sortable_header("Статус", "movements", "status", ViewStorageState),
+                            align="center",
+                        ),
+                        background_color=rx.color("accent", 9),
+                    ),
+                    rx.table.body(rx.foreach(ViewStorageState.insp_movements, _view_movement_row)),
+                    variant="surface",
+                    width="100%",
                 ),
-                background_color=rx.color("accent", 9),
+                catalog_ui.load_more_button(
+                    ViewStorageState.insp_movements_has_more,
+                    ViewStorageState.load_more_movements,
+                ),
+                spacing="2",
+                width="100%",
             ),
-            rx.table.body(rx.foreach(ViewStorageState.insp_movements, _view_movement_row)),
-            variant="surface",
-            width="100%",
+            catalog_ui.empty_state(
+                "Рухів не знайдено",
+                "За цим об'єктом не знайдено документів руху за обраними типами.",
+                icon_name="arrow-left-right",
+            ),
         ),
-        catalog_ui.empty_state(
-            "Рухів не знайдено",
-            "За цим об'єктом ще не зафіксовано документів руху.",
-            icon_name="arrow-left-right",
-        ),
+        spacing="3",
+        width="100%",
+        align="stretch",
     )
 
     main_tab = titled_section(
