@@ -1,11 +1,14 @@
 import reflex as rx
-from sqlmodel import select
+from sqlmodel import col, select
 
-from TrifleSklad.models import Action, Role, RolesActions, UsersActions
 from TrifleSklad.actions import Action as SystemAction
+from TrifleSklad.dao.role import RoleDao
+from TrifleSklad.models import Action, Role, RolesActions, UsersActions
 
-# Роль, якій автоматично видаються всі права (створюється у deploy.py).
+# Роль, якій автоматично видаються всі права (deploy.py створює російськомовну
+# назву, seed.py та прод-БД можуть мати україномовну).
 SUPER_ADMIN_ROLE_TITLE = "Супер-Администратор"
+SUPER_ADMIN_ROLE_TITLES = (SUPER_ADMIN_ROLE_TITLE, "Супер-Адміністратор")
 
 # Перейменовані права: старий код -> новий. Гранти переносяться на новий код,
 # стара строка `actions` видаляється. Просте вилучення з `actions.py` цього не
@@ -15,23 +18,25 @@ RENAMED_ACTIONS = {"admissions:edit_products": "admissions:edit_full"}
 
 
 def grant_all_actions_to_super_admin(session: rx.session):
-    """Видає ролі «Супер-Администратор» усі наявні права. Викликається після
-    синхронізації дій, щоб нові права (додані в actions.py) одразу були доступні
-    супер-адміну без ручного призначення через UI."""
-    admin_role = session.exec(
-        select(Role).where(Role.title == SUPER_ADMIN_ROLE_TITLE)
-    ).first()
-    if admin_role is None:
+    """Видає ролям суперадміністратора («Супер-Администратор» / «Супер-Адміністратор»)
+    усі наявні права та бампає `permissions_version` їхнім носіям."""
+    admin_roles = session.exec(
+        select(Role).where(col(Role.title).in_(SUPER_ADMIN_ROLE_TITLES))
+    ).all()
+    if not admin_roles:
         return
 
     all_actions = session.exec(select(Action)).all()
-    existing_codes = {act.code for act in admin_role.actions}
-    missing = [act for act in all_actions if act.code not in existing_codes]
-    if missing:
-        admin_role.actions = list(admin_role.actions) + missing
-        session.add(admin_role)
-        session.commit()
-        print(f"Супер-Администратору выдано новых прав: {len(missing)}")
+    for admin_role in admin_roles:
+        existing_codes = {act.code for act in admin_role.actions}
+        missing = [act for act in all_actions if act.code not in existing_codes]
+        if missing:
+            admin_role.actions = list(admin_role.actions) + missing
+            session.add(admin_role)
+            session.flush()
+            RoleDao.bump_permissions_version_for_role_holders(admin_role.id, session)
+            session.commit()
+            print(f"Роли «{admin_role.title}» выдано новых прав: {len(missing)}")
 
 
 def migrate_renamed_actions(session: rx.session):

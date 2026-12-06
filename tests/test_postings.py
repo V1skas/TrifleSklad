@@ -225,3 +225,60 @@ def test_posting_full_edit_and_reports_integration(rx_session, session, catalog,
     assert lines_after[0].supplier_title == "Сервіс-Постач"
     assert _sender_label(lines_after[0].movement, lines_after[0].supplier_title) == "Сервіс-Постач"
     assert lines_after[0].line_cost == 1100.0
+
+
+def test_update_sync_actions_grants_postings_to_uk_and_ru_super_admin(rx_session, session):
+    from sqlmodel import select
+
+    from update import sync_actions
+
+    worker = models.Worker(fio="Адміністратор Тест")
+    session.add(worker)
+    session.flush()
+
+    role_ru = models.Role(title="Супер-Администратор")
+    role_uk = models.Role(title="Супер-Адміністратор")
+    user_ru = models.User(
+        login="su_ru_test",
+        id_worker=worker.id,
+        salt="s1",
+        password_hash="h1",
+        permissions_version=0,
+        roles=[role_ru],
+    )
+    user_uk = models.User(
+        login="su_uk_test",
+        id_worker=worker.id,
+        salt="s2",
+        password_hash="h2",
+        permissions_version=0,
+        roles=[role_uk],
+    )
+    session.add_all([role_ru, role_uk, user_ru, user_uk])
+    session.commit()
+
+    sync_actions(session)
+
+    expected_postings_codes = {
+        Action.POSTINGS_CREATE.value,
+        Action.POSTINGS_DELETE.value,
+        Action.POSTINGS_EDIT.value,
+        Action.POSTINGS_EDIT_FULL.value,
+        Action.POSTINGS_LIST.value,
+        Action.POSTINGS_VIEW.value,
+        Action.POSTINGS_HISTORY.value,
+        Action.POSTINGS_HISTORY_DETAIL.value,
+    }
+    db_codes = {row.code for row in session.exec(select(models.Action)).all()}
+    assert expected_postings_codes <= db_codes
+
+    session.expire_all()
+    refreshed_ru = session.get(models.Role, role_ru.id)
+    refreshed_uk = session.get(models.Role, role_uk.id)
+    assert expected_postings_codes <= {a.code for a in refreshed_ru.actions}
+    assert expected_postings_codes <= {a.code for a in refreshed_uk.actions}
+
+    refreshed_u_ru = session.get(models.User, "su_ru_test")
+    refreshed_u_uk = session.get(models.User, "su_uk_test")
+    assert refreshed_u_ru.permissions_version >= 1
+    assert refreshed_u_uk.permissions_version >= 1
