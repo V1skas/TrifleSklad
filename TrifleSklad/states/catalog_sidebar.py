@@ -34,7 +34,7 @@ class CatalogSidebarState(AuditHistoryMixin, AppState):
     HISTORY_ACTION = Action.CATEGORIES_HISTORY
     HISTORY_DETAIL_ACTION = Action.CATEGORIES_HISTORY_DETAIL
 
-    catalog_tree_open: bool = True
+    catalog_tree_open: bool = False
     collapsed_cat_ids: List[int] = []
     active_category_id: str = "all"
     category_nodes: List[CategoryTreeNode] = []
@@ -154,6 +154,7 @@ class CatalogSidebarState(AuditHistoryMixin, AppState):
     def ensure_loaded(self):
         if not self._ensure_session():
             return
+        self.catalog_tree_open = False
         current_login = self.user.login if self.user is not None else ""
         now = time.monotonic()
         if (

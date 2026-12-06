@@ -6,7 +6,6 @@ from TrifleSklad import routes
 from TrifleSklad.actions import Action
 from TrifleSklad.declared import format_amount
 from TrifleSklad.models import NDSRate
-from TrifleSklad.services.catalog_dto import NdsRateRow
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.nds_rate import NdsRateService
 from TrifleSklad.states.app import AppState
@@ -31,7 +30,7 @@ class ListNdsRateState(AuditHistoryMixin, AppState):
     HISTORY_ACTION = Action.NDS_RATES_HISTORY
     HISTORY_DETAIL_ACTION = Action.NDS_RATES_HISTORY_DETAIL
 
-    items: List[NdsRateRow] = []
+    items: List[NDSRate] = []
     in_progress: bool = True
 
     # Модалка створення / редагування
@@ -66,7 +65,7 @@ class ListNdsRateState(AuditHistoryMixin, AppState):
         )
 
     def _reload_list(self) -> None:
-        self.items = NdsRateService().get_list_with_stats()
+        self.items = list(NdsRateService().get_list_items())
 
     @rx.event
     def on_load(self):
@@ -97,18 +96,13 @@ class ListNdsRateState(AuditHistoryMixin, AppState):
     def _open_edit_modal_sync(self, item_id: int):
         row = next((r for r in self.items if r.id == item_id), None)
         if row is None:
-            item = NdsRateService().get_by_id(item_id)
-            if item is None:
+            row = NdsRateService().get_by_id(item_id)
+            if row is None:
                 return rx.toast.error("Запис не знайдено!")
-            self.form_title = item.title or ""
-            self.form_rate_input = format_amount(item.rate)
-            self.form_description = item.description or ""
-            self.form_is_default = bool(item.is_default)
-        else:
-            self.form_title = row.title
-            self.form_rate_input = row.rate_label
-            self.form_description = row.description
-            self.form_is_default = row.is_default
+        self.form_title = row.title or ""
+        self.form_rate_input = format_amount(row.rate)
+        self.form_description = row.description or ""
+        self.form_is_default = bool(row.is_default)
         self.form_mode = "edit"
         self.form_id = item_id
         self.form_open = True

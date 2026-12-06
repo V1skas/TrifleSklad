@@ -7,7 +7,6 @@ from TrifleSklad.audit.actions.payment_type import PaymentTypeCreated, PaymentTy
 from TrifleSklad.dao.payment_type import PaymentTypeDao
 from TrifleSklad.models import PaymentType
 from TrifleSklad.services._catalog_helpers import format_reasons_message
-from TrifleSklad.services.catalog_dto import PaymentTypeRow
 from TrifleSklad.services.errors import ServiceError
 
 
@@ -20,25 +19,6 @@ class PaymentTypeService:
                 return items
         except Exception as e:
             print(f"[PaymentTypeService][get_list_items][ERROR] {e}")
-            raise
-
-    def get_list_with_stats(self) -> List[PaymentTypeRow]:
-        try:
-            with rx.session() as session:
-                items = PaymentTypeDao.get_all(session)
-                counts = PaymentTypeDao.get_admissions_counts(session)
-                return [
-                    PaymentTypeRow(
-                        id=item.id,
-                        title=item.title,
-                        description=item.description or "",
-                        is_default=bool(item.is_default),
-                        admissions_count=counts.get(item.id, 0),
-                    )
-                    for item in items
-                ]
-        except Exception as e:
-            print(f"[PaymentTypeService][get_list_with_stats][ERROR] {e}")
             raise
 
     def get_by_id(self, id: int) -> Optional[PaymentType]:

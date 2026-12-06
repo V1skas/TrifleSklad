@@ -5,10 +5,8 @@ import reflex as rx
 from TrifleSklad.audit import record_action
 from TrifleSklad.audit.actions.nds_rate import NdsRateCreated, NdsRateDeleted, NdsRateUpdated
 from TrifleSklad.dao.nds_rate import NdsRateDao
-from TrifleSklad.declared import format_amount
 from TrifleSklad.models import NDSRate
 from TrifleSklad.services._catalog_helpers import format_reasons_message
-from TrifleSklad.services.catalog_dto import NdsRateRow
 from TrifleSklad.services.errors import ServiceError
 
 
@@ -21,27 +19,6 @@ class NdsRateService:
                 return items
         except Exception as e:
             print(f"[NdsRateService][get_list_items][ERROR] {e}")
-            raise
-
-    def get_list_with_stats(self) -> List[NdsRateRow]:
-        try:
-            with rx.session() as session:
-                items = NdsRateDao.get_all(session)
-                counts = NdsRateDao.get_admissions_counts(session)
-                return [
-                    NdsRateRow(
-                        id=item.id,
-                        title=item.title,
-                        rate=float(item.rate or 0.0),
-                        rate_label=format_amount(item.rate),
-                        description=item.description or "",
-                        is_default=bool(item.is_default),
-                        admissions_count=counts.get(item.id, 0),
-                    )
-                    for item in items
-                ]
-        except Exception as e:
-            print(f"[NdsRateService][get_list_with_stats][ERROR] {e}")
             raise
 
     def get_by_id(self, id: int) -> Optional[NDSRate]:

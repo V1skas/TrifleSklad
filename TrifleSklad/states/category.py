@@ -8,7 +8,6 @@ from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
 
 async def _redirect_to_products(state: AppState, cat_id: str = ""):
     sidebar = await state.get_state(CatalogSidebarState)
-    sidebar.catalog_tree_open = True
     if cat_id and cat_id.isdigit():
         sidebar.active_category_id = cat_id
         return rx.redirect(f"{routes.CATALOG_PRODUCTS}?cat={cat_id}", replace=True)

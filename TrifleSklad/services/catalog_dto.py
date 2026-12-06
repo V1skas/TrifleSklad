@@ -260,28 +260,6 @@ class OwnerRow(BaseModel):
     excluded_count: int = 0
 
 
-class PaymentTypeRow(BaseModel):
-    """Рядок таблиці «Типи оплат»."""
-
-    id: int
-    title: str
-    description: str = ""
-    is_default: bool = False
-    admissions_count: int = 0
-
-
-class NdsRateRow(BaseModel):
-    """Рядок таблиці «Ставки ПДВ»."""
-
-    id: int
-    title: str
-    rate: float = 0.0
-    rate_label: str = "0"
-    description: str = ""
-    is_default: bool = False
-    admissions_count: int = 0
-
-
 class BalancePositionRow(BaseModel):
     """Агрегований рядок позиції каталогу ТМЦ на балансі власника, об'єкта або клієнта."""
 

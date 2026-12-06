@@ -422,15 +422,15 @@ def test_supplier_owner_and_lookups_stats_and_can_delete(session, rx_session, ca
     assert nds_svc.can_delete(nds.id)[0] is False
     assert own_svc.can_delete(owner.id)[0] is False
 
-    # Статистика власника і справочників
+    # Статистика власника і перелік довідників
     _, _, own_rows = own_svc.get_page_with_stats(chip_filter="excluded")
     assert len(own_rows) == 1
     assert own_rows[0].excluded_count == 1
 
-    pt_rows = {r.id: r for r in pt_svc.get_list_with_stats()}
-    assert pt_rows[pt.id].admissions_count == 1
-    nds_rows = {r.id: r for r in nds_svc.get_list_with_stats()}
-    assert nds_rows[nds.id].admissions_count == 1
+    pt_rows = {r.id: r for r in pt_svc.get_list_items()}
+    assert pt.id in pt_rows
+    nds_rows = {r.id: r for r in nds_svc.get_list_items()}
+    assert nds.id in nds_rows
 
     # Після скасування активного постачання постачальник і ставка ПДВ розблоковуються
     m_ok.status = MovementsStatus.CANCELED
@@ -610,17 +610,20 @@ async def test_category_and_lookup_redirect_targets():
     ev_cat_list = await cat_list.on_load()
     assert _redirect_path(ev_cat_list) == routes.CATALOG_PRODUCTS
     assert sidebar.active_category_id == "all"
+    assert sidebar.catalog_tree_open is False
 
     app.user_actions = [str(Action.CATEGORIES_EDIT)]
     cat_edit = root.get_substate(EditCategoriesState.get_full_name().split("."))
     ev_cat_edit = await cat_edit.on_load("17")
     assert _redirect_path(ev_cat_edit) == f"{routes.CATALOG_PRODUCTS}?cat=17"
     assert sidebar.active_category_id == "17"
+    assert sidebar.catalog_tree_open is False
 
     app.user_actions = [str(Action.CATEGORIES_VIEW)]
     cat_view = root.get_substate(ViewCategoriesState.get_full_name().split("."))
     ev_cat_view = await cat_view.on_load("42")
     assert _redirect_path(ev_cat_view) == f"{routes.CATALOG_PRODUCTS}?cat=42"
+    assert sidebar.catalog_tree_open is False
 
     for cls, perm in (
         (AddPaymentTypeState, Action.PAYMENT_TYPE_CREATE),
@@ -746,7 +749,6 @@ def test_dynamic_viewport_pagination_clamp_and_page_preservation(monkeypatch):
 def test_lookup_row_click_rbac_dispatch(monkeypatch):
     import reflex as rx
 
-    from TrifleSklad.services.catalog_dto import NdsRateRow, PaymentTypeRow
     from TrifleSklad.states.app import AppState
     from TrifleSklad.states.nds_rate import ListNdsRateState
     from TrifleSklad.states.payment_type import ListPaymentTypeState
@@ -760,7 +762,7 @@ def test_lookup_row_click_rbac_dispatch(monkeypatch):
     app.user = models.User(login="tester", id_worker=1, salt="s", password_hash="h")
 
     pt = root.get_substate(ListPaymentTypeState.get_full_name().split("."))
-    pt.items = [PaymentTypeRow(id=7, title="Безготівка", description="Рахунок", is_default=True)]
+    pt.items = [models.PaymentType(id=7, title="Безготівка", description="Рахунок", is_default=True)]
 
     # 1. Без прав клік по рядку не відкриває модалки
     app.user_actions = [str(Action.PAYMENT_TYPE_LIST)]
@@ -783,7 +785,7 @@ def test_lookup_row_click_rbac_dispatch(monkeypatch):
     assert pt.form_open is True and pt.form_mode == "edit" and pt.form_id == 7
 
     nds = root.get_substate(ListNdsRateState.get_full_name().split("."))
-    nds.items = [NdsRateRow(id=3, title="ПДВ 20%", rate=20.0, rate_label="20")]
+    nds.items = [models.NDSRate(id=3, title="ПДВ 20%", rate=20.0)]
     app.user_actions = [str(Action.NDS_RATES_LIST), str(Action.NDS_RATES_HISTORY)]
     nds.on_row_click(3, "ПДВ 20%")
     assert nds.history_open is True and nds.form_open is False
@@ -792,6 +794,7 @@ def test_lookup_row_click_rbac_dispatch(monkeypatch):
     app.user_actions = [str(Action.NDS_RATES_LIST), str(Action.NDS_RATES_EDIT)]
     nds.on_row_click(3, "ПДВ 20%")
     assert nds.form_open is True and nds.form_mode == "edit" and nds.form_id == 3
+    assert nds.form_rate_input == "20"
 
 
 def test_product_view_kpi_cards_divisible_and_indivisible(session, rx_session, places):
@@ -1138,6 +1141,74 @@ def test_movements_type_filter_and_client_supplier_view_sorting(session, rx_sess
     assert vp._get_table_sort("stocks") == [("total_count", "asc"), ("owner_title", "asc")]
     assert vp.multi_sort_has_multiple["stocks"] is True
     assert vp.multi_sort_indices["stocks:owner_title"] == 2
+
+
+@pytest.mark.anyio
+async def test_catalog_sidebar_tree_default_closed_and_resets_on_transitions(rx_session, monkeypatch):
+    import time
+
+    import reflex as rx
+
+    from TrifleSklad.states.app import AppState
+    from TrifleSklad.states.catalog_hub import CatalogHubState
+    from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+    root = rx.State(_reflex_internal_init=True)
+    app = root.get_substate(AppState.get_full_name().split("."))
+    app.auth_token = models.AuthToken(token="tok-sidebar", id_user="tester")
+    app.user = models.User(login="tester", id_worker=1, salt="s", password_hash="h")
+    app.user_actions = [str(Action.PRODUCTS_LIST), str(Action.CATEGORIES_LIST)]
+
+    sidebar = root.get_substate(CatalogSidebarState.get_full_name().split("."))
+    assert sidebar.catalog_tree_open is False
+
+    # Повторний монтаж сайдбара (вхід у «Каталог» з іншого розділу) скидає відкрите дерево,
+    # навіть якщо дані сайдбара ще у межах 0.8-секундного кешу.
+    monkeypatch.setattr(CatalogSidebarState, "_reload_sidebar_data", lambda self: None)
+    sidebar.catalog_tree_open = True
+    sidebar._sidebar_loaded = True
+    sidebar._sidebar_dirty = False
+    sidebar._loaded_for_login = "tester"
+    sidebar._last_loaded_at = time.monotonic()
+    sidebar.ensure_loaded()
+    assert sidebar.catalog_tree_open is False
+
+    # Перехід на /catalog (навіть зсередини розділу «Каталог») також закриває дерево категорій.
+    sidebar.toggle_catalog_tree()
+    assert sidebar.catalog_tree_open is True
+    hub = root.get_substate(CatalogHubState.get_full_name().split("."))
+    async for _ in hub.on_load():
+        pass
+    assert sidebar.catalog_tree_open is False
+
+
+def test_lookup_tables_render_without_admissions_counter(session, rx_session):
+    import reflex as rx
+
+    from TrifleSklad.states.nds_rate import ListNdsRateState
+    from TrifleSklad.states.payment_type import ListPaymentTypeState
+    from TrifleSklad.views import nds_rate as nds_rate_views
+    from TrifleSklad.views import payment_type as payment_type_views
+
+    session.add(models.PaymentType(title="Готівка", description=None, is_default=True))
+    session.add(models.NDSRate(title="ПДВ 20%", rate=20.0, description=None, is_default=True))
+    session.commit()
+
+    root = rx.State(_reflex_internal_init=True)
+    pt_state = root.get_substate(ListPaymentTypeState.get_full_name().split("."))
+    pt_state._reload_list()
+    assert len(pt_state.items) == 1
+    assert isinstance(pt_state.items[0], models.PaymentType)
+
+    nds_state = root.get_substate(ListNdsRateState.get_full_name().split("."))
+    nds_state._reload_list()
+    assert len(nds_state.items) == 1
+    assert isinstance(nds_state.items[0], models.NDSRate)
+
+    pt_rendered = str(payment_type_views._table().render())
+    nds_rendered = str(nds_rate_views._table().render())
+    assert "Постачань" not in pt_rendered
+    assert "Постачань" not in nds_rendered
 
 
 

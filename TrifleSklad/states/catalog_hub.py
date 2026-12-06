@@ -52,11 +52,15 @@ class CatalogHubState(AppState):
         return self.zero_stock_total > 0
 
     @rx.event
-    def on_load(self):
+    async def on_load(self):
         guard = self.access_guard_any(*_CATALOG_HUB_ACTIONS)
         if guard is not None:
             yield guard
             return
+        from TrifleSklad.states.catalog_sidebar import CatalogSidebarState
+
+        sidebar = await self.get_state(CatalogSidebarState)
+        sidebar.catalog_tree_open = False
         try:
             self.in_progress = True
             allowed = set(self.user_actions)

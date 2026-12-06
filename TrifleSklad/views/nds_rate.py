@@ -1,7 +1,7 @@
 import reflex as rx
 
 from TrifleSklad.actions import Action
-from TrifleSklad.services.catalog_dto import NdsRateRow
+from TrifleSklad.models import NDSRate
 from TrifleSklad.states.nds_rate import (
     AddNdsRateState,
     EditNdsRateState,
@@ -14,7 +14,7 @@ from TrifleSklad.views.templates.history import history_block
 from TrifleSklad.views.templates.layouts import header_subpage, page_wrapper
 
 
-def _table_row(item: NdsRateRow) -> rx.Component:
+def _table_row(item: NDSRate) -> rx.Component:
     return rx.table.row(
         rx.table.row_header_cell(
             rx.hstack(
@@ -29,17 +29,14 @@ def _table_row(item: NdsRateRow) -> rx.Component:
             align="left",
         ),
         rx.table.cell(
-            rx.badge(f"{item.rate_label}%", variant="soft", color_scheme="blue", size="1")
+            rx.badge(f"{item.rate}%", variant="soft", color_scheme="blue", size="1")
         ),
         rx.table.cell(
             rx.text(
-                rx.cond(item.description != "", item.description, "—"),
+                rx.cond(item.description, item.description, "—"),
                 size="2",
-                color=rx.cond(item.description != "", rx.color("gray", 12), rx.color("gray", 9)),
+                color=rx.cond(item.description, rx.color("gray", 12), rx.color("gray", 9)),
             )
-        ),
-        rx.table.cell(
-            rx.badge(item.admissions_count.to_string(), variant="soft", color_scheme="blue", size="1")
         ),
         rx.table.cell(
             rx.hstack(
@@ -113,7 +110,6 @@ def _table() -> rx.Component:
                 rx.table.column_header_cell("Назва", align="left", color=rx.color("accent", 2)),
                 rx.table.column_header_cell("Ставка", color=rx.color("accent", 2)),
                 rx.table.column_header_cell("Опис", color=rx.color("accent", 2)),
-                rx.table.column_header_cell("Постачань", color=rx.color("accent", 2)),
                 rx.table.column_header_cell("Дії", align="right", color=rx.color("accent", 2), width="1%"),
                 align="center",
             ),

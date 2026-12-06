@@ -1,4 +1,4 @@
-from typing import Dict, Optional, Sequence
+from typing import Optional, Sequence
 
 from sqlmodel import Session, func, select, update
 
@@ -48,16 +48,6 @@ class PaymentTypeDao:
         if exclude_id is not None:
             statement = statement.where(PaymentType.id != exclude_id)
         session.exec(statement.values(is_default=False))
-
-    @staticmethod
-    def get_admissions_counts(session: Session) -> Dict[int, int]:
-        rows = session.exec(
-            select(Admission.id_payment_type, func.count(Admission.id))
-            .join(Movement, Movement.id == Admission.id)
-            .where(Movement.status != MovementsStatus.CANCELED)
-            .group_by(Admission.id_payment_type)
-        ).all()
-        return {int(pt_id): int(cnt or 0) for pt_id, cnt in rows if pt_id is not None}
 
     @staticmethod
     def count_active_admissions(session: Session, payment_type_id: int) -> int:

@@ -5,7 +5,6 @@ import reflex as rx
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
 from TrifleSklad.models import PaymentType
-from TrifleSklad.services.catalog_dto import PaymentTypeRow
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.payment_type import PaymentTypeService
 from TrifleSklad.states.app import AppState
@@ -17,7 +16,7 @@ class ListPaymentTypeState(AuditHistoryMixin, AppState):
     HISTORY_ACTION = Action.PAYMENT_TYPE_HISTORY
     HISTORY_DETAIL_ACTION = Action.PAYMENT_TYPE_HISTORY_DETAIL
 
-    items: List[PaymentTypeRow] = []
+    items: List[PaymentType] = []
     in_progress: bool = True
 
     # Модалка створення / редагування
@@ -51,7 +50,7 @@ class ListPaymentTypeState(AuditHistoryMixin, AppState):
         )
 
     def _reload_list(self) -> None:
-        self.items = PaymentTypeService().get_list_with_stats()
+        self.items = list(PaymentTypeService().get_list_items())
 
     @rx.event
     def on_load(self):
@@ -81,16 +80,12 @@ class ListPaymentTypeState(AuditHistoryMixin, AppState):
     def _open_edit_modal_sync(self, item_id: int):
         row = next((r for r in self.items if r.id == item_id), None)
         if row is None:
-            item = PaymentTypeService().get_by_id(item_id)
-            if item is None:
+            row = PaymentTypeService().get_by_id(item_id)
+            if row is None:
                 return rx.toast.error("Запис не знайдено!")
-            self.form_title = item.title or ""
-            self.form_description = item.description or ""
-            self.form_is_default = bool(item.is_default)
-        else:
-            self.form_title = row.title
-            self.form_description = row.description
-            self.form_is_default = row.is_default
+        self.form_title = row.title or ""
+        self.form_description = row.description or ""
+        self.form_is_default = bool(row.is_default)
         self.form_mode = "edit"
         self.form_id = item_id
         self.form_open = True
