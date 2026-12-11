@@ -1,6 +1,8 @@
+from typing import Tuple
+
 import reflex as rx
 
-from TrifleSklad.declared.changelog import CHANGELOG, ReleaseEntry
+from TrifleSklad.declared.changelog import CHANGELOG, ChangeGroup, ReleaseEntry
 from TrifleSklad.state import AppState
 from TrifleSklad.states.header_dialogs import HeaderDialogsState
 from TrifleSklad.views.templates import controls
@@ -71,7 +73,38 @@ def feedback_button() -> rx.Component:
     )
 
 
+def _change_list(items: Tuple[str, ...]) -> rx.Component:
+    return rx.vstack(
+        *[
+            rx.hstack(
+                rx.text("•", weight="bold", color=rx.color("accent", 9)),
+                rx.text(item, size="2"),
+                spacing="2",
+                align="start",
+                width="100%",
+            )
+            for item in items
+        ],
+        spacing="1",
+        align="stretch",
+        width="100%",
+    )
+
+
+def _change_group_block(group: ChangeGroup) -> rx.Component:
+    return rx.vstack(
+        rx.text(group.title, size="2", weight="bold", color=rx.color("accent", 11)),
+        _change_list(group.items),
+        spacing="1",
+        align="stretch",
+        width="100%",
+    )
+
+
 def _release_card(entry: ReleaseEntry) -> rx.Component:
+    blocks = [_change_group_block(group) for group in entry.groups]
+    if entry.changes:
+        blocks.append(_change_list(entry.changes))
     return rx.box(
         rx.vstack(
             rx.hstack(
@@ -81,17 +114,8 @@ def _release_card(entry: ReleaseEntry) -> rx.Component:
                 spacing="2",
             ),
             rx.vstack(
-                *[
-                    rx.hstack(
-                        rx.text("•", weight="bold", color=rx.color("accent", 9)),
-                        rx.text(item, size="2"),
-                        spacing="2",
-                        align="start",
-                        width="100%",
-                    )
-                    for item in entry.changes
-                ],
-                spacing="1",
+                *blocks,
+                spacing="2",
                 align="stretch",
                 width="100%",
             ),

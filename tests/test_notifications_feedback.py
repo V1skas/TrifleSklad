@@ -41,11 +41,18 @@ class _FakeHttpResponse:
 def test_changelog_structure():
     assert len(CHANGELOG) >= 1
     assert LATEST_VERSION == CHANGELOG[0].version
+    assert CHANGELOG[0].version == "0.5.0"
+    assert CHANGELOG[0].date == "2026-12-11"
+    assert len(CHANGELOG[0].groups) == 5
     for entry in CHANGELOG:
         assert entry.version.strip() != ""
         assert entry.date.strip() != ""
-        assert len(entry.changes) >= 1
+        assert len(entry.changes) >= 1 or len(entry.groups) >= 1
         assert all(line.strip() != "" for line in entry.changes)
+        for group in entry.groups:
+            assert group.title.strip() != ""
+            assert len(group.items) >= 1
+            assert all(line.strip() != "" for line in group.items)
 
 
 def test_lazy_loading_does_not_import_disabled_channels(session, rx_session):
