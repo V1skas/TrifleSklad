@@ -8,6 +8,7 @@ _LABELS: Dict[str, str] = {
     "description": "Опис",
     "id_category": "Категорія",
     "unit": "Одиниця виміру",
+    "capacity_unit": "Одиниця виміру ємності",
     "divisible": "Подільний",
     "uniq": "Унікальний (серійний)",
     "capacity": "Ємність одиниці",

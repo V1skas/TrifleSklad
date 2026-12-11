@@ -55,7 +55,7 @@ def product_params_badges(
     divisible,
     no_fixed_capacity,
     capacity_label,
-    unit,
+    capacity_unit,
     has_excluded,
 ) -> rx.Component:
     """Єдиний однорядковий набір бейджів облікових ознак позиції ТМЦ."""
@@ -68,8 +68,16 @@ def product_params_badges(
                 "scissors",
                 rx.cond(
                     no_fixed_capacity,
-                    f"Подільний: ∞ {unit}".strip(),
-                    f"Подільний: {capacity_label} {unit}".strip(),
+                    rx.cond(
+                        capacity_unit != "",
+                        f"Подільний: ∞ {capacity_unit}",
+                        "Подільний: ∞",
+                    ),
+                    rx.cond(
+                        capacity_unit != "",
+                        f"Подільний: {capacity_label} {capacity_unit}",
+                        f"Подільний: {capacity_label}",
+                    ),
                 ),
             ),
         ),

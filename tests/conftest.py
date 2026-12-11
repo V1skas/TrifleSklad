@@ -51,7 +51,7 @@ def grant(session: Session, login: str, *codes: str) -> None:
 def catalog(session):
     """Дві позиції каталогу: витратна подільна (кабель) і унікальна серійна."""
     cable = models.ProductCatalog(
-        title="Кабель", unit="м", divisible=True, uniq=False, capacity=100, count=0
+        title="Кабель", unit="бух", capacity_unit="м", divisible=True, uniq=False, capacity=100, count=0
     )
     device = models.ProductCatalog(
         title="Роутер", unit="шт", divisible=False, uniq=True, capacity=0, count=0

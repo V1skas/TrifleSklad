@@ -144,13 +144,13 @@ def test_get_movements_by_catalog_and_csv(session: Session, rx_session, catalog,
     state._load_movements(cable.id, cable.title)
 
     assert state.dialog_unit == "м"
-    assert state.dialog_delivered == "1 од. (100 м)"
-    assert state.dialog_issued == "1 од. (100 м)"
+    assert state.dialog_delivered == "1 бух (100 м)"
+    assert state.dialog_issued == "1 бух (100 м)"
     assert state.dialog_price_history == "120.00 грн"
     assert len(state.movement_rows) == 2
     # Перевіряємо колонку кількості (індекс 5) та вартості одиниці (індекс 6) в movement_rows
-    assert state.movement_rows[0][5] == "1 од. (100 м)"
-    assert state.movement_rows[1][5] == "1 од. (100 м)"
+    assert state.movement_rows[0][5] == "1 бух (100 м)"
+    assert state.movement_rows[1][5] == "1 бух (100 м)"
     assert state.movement_rows[0][6] == "—"  # Видача — прочерк
     assert state.movement_rows[1][6] == "120.00"  # Постачання — 120.00
 
@@ -269,8 +269,8 @@ def test_movement_type_filter_and_export_all_csv(session: Session, rx_session, c
     state.open_movements(cable.id, cable.title)
     assert len(state.movement_rows) == 1
     assert state.movement_rows[0][1] == "Видача"
-    assert state.dialog_delivered == "0 од. (0 м)"
-    assert state.dialog_issued == "1 од. (100 м)"
+    assert state.dialog_delivered == "0 бух (0 м)"
+    assert state.dialog_issued == "1 бух (100 м)"
 
     # Перехоплюємо rx.download, щоб перевірити вміст CSV
     captured = {}

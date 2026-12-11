@@ -78,7 +78,8 @@ def test_product_catalog_stats_chips_search_and_units_mode(session, rx_session, 
     cable = prod_svc.add_one(
         models.ProductCatalog(
             title="ОКП-12",
-            unit="м",
+            unit="бух",
+            capacity_unit="м",
             id_category=sub.id,
             divisible=True,
             capacity=100.0,
@@ -88,7 +89,8 @@ def test_product_catalog_stats_chips_search_and_units_mode(session, rx_session, 
     bulk = prod_svc.add_one(
         models.ProductCatalog(
             title="Гофра",
-            unit="м",
+            unit="бух",
+            capacity_unit="м",
             id_category=sub.id,
             divisible=True,
             no_fixed_capacity=True,
@@ -818,7 +820,8 @@ def test_product_view_kpi_cards_divisible_and_indivisible(session, rx_session, p
     cable = prod_svc.add_one(
         models.ProductCatalog(
             title="Кабель KPI",
-            unit="м",
+            unit="бух",
+            capacity_unit="м",
             divisible=True,
             capacity=100.0,
             id_category=cat.id,
@@ -838,7 +841,8 @@ def test_product_view_kpi_cards_divisible_and_indivisible(session, rx_session, p
     empty_prod = prod_svc.add_one(
         models.ProductCatalog(
             title="Порожній подільний",
-            unit="м",
+            unit="бух",
+            capacity_unit="м",
             divisible=True,
             capacity=50.0,
             id_category=cat.id,
@@ -862,11 +866,11 @@ def test_product_view_kpi_cards_divisible_and_indivisible(session, rx_session, p
     session.commit()
 
     kpi_cable = prod_svc.get_catalog_kpi_stats(cable.id)
-    assert kpi_cable.total_label == "5 шт (300 м)"
-    assert kpi_cable.warehouse_label == "2 шт (175 м)"
-    assert kpi_cable.sites_label == "2 шт (75 м)"
-    assert kpi_cable.clients_label == "1 шт (50 м)"
-    assert kpi_cable.excluded_label == "1 од."
+    assert kpi_cable.total_label == "5 бух (300 м)"
+    assert kpi_cable.warehouse_label == "2 бух (175 м)"
+    assert kpi_cable.sites_label == "2 бух (75 м)"
+    assert kpi_cable.clients_label == "1 бух (50 м)"
+    assert kpi_cable.excluded_label == "1 бух"
     assert kpi_cable.excluded_count == 1
 
     kpi_router = prod_svc.get_catalog_kpi_stats(router.id)
@@ -874,14 +878,14 @@ def test_product_view_kpi_cards_divisible_and_indivisible(session, rx_session, p
     assert kpi_router.warehouse_label == "2 шт"
     assert kpi_router.sites_label == "1 шт"
     assert kpi_router.clients_label == "1 шт"
-    assert kpi_router.excluded_label == "1 од."
+    assert kpi_router.excluded_label == "1 шт"
 
     kpi_empty = prod_svc.get_catalog_kpi_stats(empty_prod.id)
-    assert kpi_empty.total_label == "0 шт (0 м)"
-    assert kpi_empty.warehouse_label == "0 шт (0 м)"
-    assert kpi_empty.sites_label == "0 шт (0 м)"
-    assert kpi_empty.clients_label == "0 шт (0 м)"
-    assert kpi_empty.excluded_label == "0 од."
+    assert kpi_empty.total_label == "0 бух (0 м)"
+    assert kpi_empty.warehouse_label == "0 бух (0 м)"
+    assert kpi_empty.sites_label == "0 бух (0 м)"
+    assert kpi_empty.clients_label == "0 бух (0 м)"
+    assert kpi_empty.excluded_label == "0 бух"
 
 
 def test_product_and_owner_storage_type_filters_and_multicolumn_sort(session, rx_session, places):

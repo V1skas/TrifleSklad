@@ -118,7 +118,7 @@ def _drawer_position_row(row: BalancePositionRow) -> rx.Component:
             rx.hstack(
                 rx.text(row.title, size="2", weight="medium", flex="1", min_width="0"),
                 rx.badge(
-                    f"{row.total_stock_label} ({row.units_count_label} од.)",
+                    f"{row.total_stock_label} ({row.units_count_label} {row.whole_unit_label})",
                     variant="soft",
                     color_scheme="blue",
                     size="1",
@@ -538,14 +538,14 @@ def _view_position_row(row: BalancePositionRow) -> rx.Component:
                 row.divisible,
                 row.no_fixed_capacity,
                 row.capacity_label,
-                row.unit,
+                row.capacity_unit,
                 row.has_excluded,
             )
         ),
         rx.table.cell(
             rx.hstack(
                 rx.text(row.total_stock_label, size="2", weight="medium"),
-                rx.text(f"({row.units_count_label} од.)", size="1", color="gray"),
+                rx.text(f"({row.units_count_label} {row.whole_unit_label})", size="1", color="gray"),
                 spacing="1",
                 align="center",
             ),

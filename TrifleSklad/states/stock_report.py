@@ -11,7 +11,13 @@ from TrifleSklad.dao_legacy import (
     ProductDAO,
     StorageDAO,
 )
-from TrifleSklad.declared import StorageType, format_amount, format_transferred_qty
+from TrifleSklad.declared import (
+    StorageType,
+    format_amount,
+    format_transferred_qty,
+    measure_unit,
+    whole_unit_label,
+)
 from TrifleSklad.states.app import AppState
 
 ALL = "all"
@@ -141,11 +147,9 @@ class StockReportState(AppState):
             (
                 catalog_id,
                 title,
-                unit,
+                measure_unit(divisible, unit, capacity_unit),
                 format_amount(total_count),
-                format_transferred_qty(
-                    total_count, units_count, divisible, capacity, no_fixed
-                ),
+                f"{format_transferred_qty(total_count, units_count, divisible, capacity, no_fixed)} {whole_unit_label(unit)}",
             )
             for (
                 catalog_id,
@@ -156,6 +160,7 @@ class StockReportState(AppState):
                 divisible,
                 capacity,
                 no_fixed,
+                capacity_unit,
             ) in grouped
         ]
 

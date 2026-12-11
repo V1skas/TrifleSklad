@@ -80,6 +80,8 @@ class CatalogProductRow(BaseModel):
     category_id: Optional[int] = None
     category_title: str = "—"
     unit: str = ""
+    capacity_unit: str = ""
+    whole_unit_label: str = "од."
     divisible: bool = False
     uniq: bool = False
     no_fixed_capacity: bool = False
@@ -125,6 +127,7 @@ class StorageBreakdownRow(BaseModel):
     total_count_label: str = "0"
     units_count: int = 0
     units_label: str = "0"
+    whole_unit_label: str = "од."
     excluded_count: int = 0
     storage_url: str = ""
 
@@ -267,6 +270,8 @@ class BalancePositionRow(BaseModel):
     title: str
     category_title: str = "—"
     unit: str = ""
+    capacity_unit: str = ""
+    whole_unit_label: str = "од."
     uniq: bool = False
     divisible: bool = False
     no_fixed_capacity: bool = False

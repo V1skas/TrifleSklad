@@ -10,8 +10,10 @@ from TrifleSklad.dao_legacy import MovementDAO, OwnerDAO, ProductCategoryDAO, St
 from TrifleSklad.declared import (
     MovementsType,
     format_amount,
+    measure_unit,
     movements_status_list,
     movements_type_list,
+    whole_unit_label,
 )
 from TrifleSklad.movement.list_mixin import SCROLL_TOP_SCRIPT
 from TrifleSklad.services.product_catalog import ProductCatalogService
@@ -227,8 +229,17 @@ class CatalogMovementsReportState(AppState):
             return str(units)
 
         rows: List[Tuple[int, str, str, str, str, str, str, str, str, str, str]] = []
-        for cat_id, title, unit, category_title, movement_count, divisible, uniq in catalog_rows:
-            unit_display = unit if divisible else "од."
+        for (
+            cat_id,
+            title,
+            unit,
+            category_title,
+            movement_count,
+            divisible,
+            uniq,
+            capacity_unit,
+        ) in catalog_rows:
+            unit_display = measure_unit(divisible, unit, capacity_unit) or "—"
             cat_stat = stats.get(cat_id, {})
 
             # Поставлено (ADMISSION + POSTING)
@@ -528,10 +539,13 @@ class CatalogMovementsReportState(AppState):
 
         catalog = ProductCatalogService().get_by_id(catalog_id, with_del=True)
         unit = catalog.unit if catalog else ""
+        capacity_unit = catalog.capacity_unit if catalog else None
         divisible = catalog.divisible if catalog else False
         uniq = catalog.uniq if catalog else False
 
-        self.dialog_unit = unit or "од."
+        w_unit = whole_unit_label(unit)
+        c_unit = measure_unit(divisible, unit, capacity_unit)
+        self.dialog_unit = c_unit or w_unit
         movement_types = self.selected_movement_types or None
 
         # Завантажуємо статистику для діалогу
@@ -550,12 +564,12 @@ class CatalogMovementsReportState(AppState):
 
         def _fmt_dlg_stat(units: int, amount: float) -> str:
             if uniq:
-                return f"{units} од."
+                return f"{units} {w_unit}"
             if divisible:
-                return f"{units} од. ({format_amount(amount)} {unit})"
-            if unit and unit != "од.":
-                return f"{units} од. ({units} {unit})"
-            return f"{units} од."
+                if c_unit:
+                    return f"{units} {w_unit} ({format_amount(amount)} {c_unit})"
+                return f"{units} {w_unit} ({format_amount(amount)})"
+            return f"{units} {w_unit}"
 
         # Поставлено (ADMISSION + POSTING)
         adm_u, adm_a = cat_stats.get(MovementsType.ADMISSION, (0, 0.0))

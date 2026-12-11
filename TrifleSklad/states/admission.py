@@ -698,6 +698,7 @@ class MovementProductCatalogAddEditFormState(rx.State):
     new_description: str = ""
     new_id_category: str = ""
     new_unit: str = ""
+    new_capacity_unit: str = ""
     new_divisible: bool = False
     new_uniq: bool = False
     new_capacity: str = "0"
@@ -713,6 +714,7 @@ class MovementProductCatalogAddEditFormState(rx.State):
         self.new_description = ""
         self.new_id_category = ""
         self.new_unit = ""
+        self.new_capacity_unit = ""
         self.new_divisible = False
         self.new_uniq = False
         self.new_capacity = "0"
@@ -752,6 +754,12 @@ class MovementProductCatalogAddEditFormState(rx.State):
         self.new_unit = value
 
     @rx.event
+    def on_change_new_capacity_unit(self, value: str):
+        if self.new_uniq or not self.new_divisible:
+            return
+        self.new_capacity_unit = value
+
+    @rx.event
     def on_change_new_capacity(self, value: str):
         if self.new_uniq or self.new_no_fixed_capacity:
             return
@@ -764,6 +772,7 @@ class MovementProductCatalogAddEditFormState(rx.State):
             self.new_divisible = False
             self.new_capacity = "1"
             self.new_no_fixed_capacity = False
+            self.new_capacity_unit = ""
 
     @rx.event
     def on_change_new_divisible(self, value: bool):
@@ -774,6 +783,7 @@ class MovementProductCatalogAddEditFormState(rx.State):
         # «Без фіксованої ємності» має сенс лише для подільного ТМЦ.
         if not value:
             self.new_no_fixed_capacity = False
+            self.new_capacity_unit = ""
 
     @rx.event
     def on_change_new_no_fixed_capacity(self, value: bool):
@@ -829,6 +839,9 @@ class MovementProductCatalogAddEditFormState(rx.State):
             and _parse_positive_float(self.new_capacity) is None
         ):
             return rx.toast.error("Для подільного ТМЦ потрібно вказати додатну місткість!")
+        cap_unit = self.new_capacity_unit.strip()
+        if self.new_divisible and not cap_unit:
+            return rx.toast.error("Для подільного ТМЦ вкажіть одиницю виміру ємності!")
 
         unit = self.new_unit.strip()
         existing = ProductCatalogDAO.get_by_title_and_unit(title, unit)
@@ -847,12 +860,14 @@ class MovementProductCatalogAddEditFormState(rx.State):
             capacity = 0
         else:
             capacity = _parse_positive_float(self.new_capacity) or 0
+        divisible_flag = False if self.new_uniq else self.new_divisible
         product = ProductCatalog(
             title=title,
             description=self.new_description.strip() or None,
             id_category=int(self.new_id_category),
             unit=unit,
-            divisible=False if self.new_uniq else self.new_divisible,
+            capacity_unit=cap_unit if divisible_flag else None,
+            divisible=divisible_flag,
             uniq=self.new_uniq,
             capacity=capacity,
             no_fixed_capacity=self.new_no_fixed_capacity,

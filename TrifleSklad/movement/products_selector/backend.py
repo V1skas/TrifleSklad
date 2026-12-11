@@ -3,7 +3,7 @@ from typing import Dict, List, Tuple
 import reflex as rx
 
 from TrifleSklad.dao_legacy import ProductCatalogDAO, ProductDAO
-from TrifleSklad.declared import format_amount
+from TrifleSklad.declared import format_amount, measure_unit, whole_unit_label
 from TrifleSklad.models import Product
 from TrifleSklad.services.setting import SettingsService
 
@@ -36,6 +36,7 @@ class ProductsSelectorState(rx.State):
     sel_capacity: float = 0
     sel_no_fixed_capacity: bool = False
     sel_unit: str = ""
+    sel_capacity_unit: str = ""
 
     # Загальна доступна кількість обраної позиції каталогу на місці/власнику
     # (одиниць і сумарного залишку) — довідково в діалозі, незалежно від того,
@@ -78,6 +79,7 @@ class ProductsSelectorState(rx.State):
         self.sel_divisible = False
         self.sel_capacity = 0
         self.sel_unit = ""
+        self.sel_capacity_unit = ""
         self.total_units = 0
         self.total_measure = 0
         self.mass_count = ""
@@ -157,9 +159,11 @@ class ProductsSelectorState(rx.State):
         # місці/власнику (незалежно від того, скільки вже обрано в діалозі).
         if not self.catalog_chosen:
             return ""
+        w_unit = whole_unit_label(self.sel_unit)
         if self.sel_divisible:
-            return f"Всього доступно: {self.total_units} од. ({self.total_measure} {self.sel_unit})"
-        return f"Всього доступно: {self.total_units} од."
+            inner = f"{format_amount(self.total_measure)} {self.sel_capacity_unit}".strip()
+            return f"Всього доступно: {self.total_units} {w_unit} ({inner})"
+        return f"Всього доступно: {self.total_units} {w_unit}"
 
     @rx.var
     def selected_summary(self) -> List[Tuple[str, str]]:
@@ -174,7 +178,11 @@ class ProductsSelectorState(rx.State):
                 continue
             cid = p.product_catalog.id
             titles[cid] = p.product_catalog.title
-            units[cid] = p.product_catalog.unit or ""
+            units[cid] = measure_unit(
+                p.product_catalog.divisible,
+                p.product_catalog.unit,
+                p.product_catalog.capacity_unit,
+            )
             divisible[cid] = p.product_catalog.divisible
             totals[cid] = totals.get(cid, 0) + self.split_intent.get(p.id, p.count)
         result = []
@@ -242,7 +250,9 @@ class ProductsSelectorState(rx.State):
         if catalog_id == -1:
             self.sel_divisible = False
             self.sel_capacity = 0
+            self.sel_no_fixed_capacity = False
             self.sel_unit = ""
+            self.sel_capacity_unit = ""
             return
         catalog = ProductCatalogDAO.get_by_id(catalog_id)
         if catalog is None:
@@ -250,11 +260,13 @@ class ProductsSelectorState(rx.State):
             self.sel_capacity = 0
             self.sel_no_fixed_capacity = False
             self.sel_unit = ""
+            self.sel_capacity_unit = ""
             return
         self.sel_divisible = catalog.divisible
         self.sel_capacity = catalog.capacity
         self.sel_no_fixed_capacity = bool(catalog.no_fixed_capacity)
         self.sel_unit = catalog.unit
+        self.sel_capacity_unit = (catalog.capacity_unit or "").strip()
 
     def _load_catalog_totals(self) -> None:
         catalog_id = self._catalog_id_value()
@@ -385,6 +397,7 @@ class ProductsSelectorState(rx.State):
         self.sel_divisible = False
         self.sel_capacity = 0
         self.sel_unit = ""
+        self.sel_capacity_unit = ""
         self.total_units = 0
         self.total_measure = 0
         self._reload_catalog_options()
@@ -401,6 +414,7 @@ class ProductsSelectorState(rx.State):
         self.sel_divisible = False
         self.sel_capacity = 0
         self.sel_unit = ""
+        self.sel_capacity_unit = ""
         self.mass_count = ""
         self.mass_measure = ""
         self._reload_catalog_options()

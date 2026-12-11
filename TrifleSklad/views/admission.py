@@ -131,6 +131,18 @@ def _create_product_dialog() -> rx.Component:
                     disabled=State.new_uniq | State.new_no_fixed_capacity,
                     width="100%",
                 ),
+                rx.text(
+                    rx.cond(State.new_divisible, "*Одиниця виміру ємності:", "Одиниця виміру ємності:"),
+                    size="2",
+                ),
+                controls.input_field(
+                    value=State.new_capacity_unit,
+                    on_change=State.on_change_new_capacity_unit,
+                    list="units-datalist-admission",
+                    placeholder="Наприклад: м, шт, л, кг…",
+                    disabled=State.new_uniq | ~State.new_divisible,
+                    width="100%",
+                ),
                 rx.checkbox("Має серійний номер", checked=State.new_uniq, on_change=State.on_change_new_uniq),
                 rx.checkbox("Подільний", checked=State.new_divisible, on_change=State.on_change_new_divisible, disabled=State.new_uniq),
                 rx.checkbox(

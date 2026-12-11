@@ -196,6 +196,10 @@ def view_page_content() -> rx.Component:
             field_row("ID одиниці", ViewUnitsReportState.unit.id),
             field_row("Позиція каталогу", ViewUnitsReportState.unit_title),
             field_row("Одиниця виміру", ViewUnitsReportState.unit_unit),
+            rx.cond(
+                ViewUnitsReportState.unit_divisible,
+                field_row("Одиниця виміру ємності", ViewUnitsReportState.unit_capacity_unit),
+            ),
             rx.cond(ViewUnitsReportState.unit_uniq, field_row("Серійний номер", ViewUnitsReportState.unit_serial)),
             rx.cond(ViewUnitsReportState.unit_divisible, _remain_row(ViewUnitsReportState)),
             field_row("Місце зберігання", ViewUnitsReportState.unit_storage),

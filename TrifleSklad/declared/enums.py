@@ -75,6 +75,22 @@ def format_transferred_qty(
     return str(physical_units)
 
 
+def measure_unit(
+    divisible: bool, unit: Optional[str], capacity_unit: Optional[str] = None
+) -> str:
+    """Одиниця виміру обсягу/залишку: для подільного — capacity_unit (без fallback на unit),
+    для неподільного — unit."""
+    if divisible:
+        return (capacity_unit or "").strip()
+    return (unit or "").strip()
+
+
+def whole_unit_label(unit: Optional[str], default: str = "од.") -> str:
+    """Одиниця виміру цілих одиниць постачання (замість «од.» у дужках/KPI)."""
+    cleaned = (unit or "").strip()
+    return cleaned if cleaned else default
+
+
 def format_request_qty(count: int, part: Optional[int], unit: str = "") -> str:
     """Людиночитний опис кількості позиції заявки: цілі одиниці та/або частина
     (для подільного ТМЦ). Напр. «2 ціл. + 30 м», «1 ціл.», «30 м»."""

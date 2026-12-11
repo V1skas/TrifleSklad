@@ -23,6 +23,7 @@ from TrifleSklad.declared import (
     StorageType,
     format_amount,
     format_request_qty,
+    measure_unit,
     movements_type_list,
     request_status_list,
 )
@@ -62,7 +63,8 @@ def build_unit_detail_row(
         else "—"
     )
     if cat is not None and cat.divisible:
-        unit_str = f" {cat.unit}" if cat.unit else ""
+        m_unit = measure_unit(True, cat.unit, cat.capacity_unit)
+        unit_str = f" {m_unit}" if m_unit else ""
         remain = f"{format_amount(product.count or 0)}{unit_str}"
     else:
         remain = "—"
@@ -91,7 +93,8 @@ def format_request_unit_label(
     if (cat is not None and cat.uniq) or product.serial_number:
         parts.append(f"s/n: {product.serial_number or '—'}")
     if cat is not None and cat.divisible:
-        unit_str = f" {cat.unit}" if cat.unit else ""
+        m_unit = measure_unit(True, cat.unit, cat.capacity_unit)
+        unit_str = f" {m_unit}" if m_unit else ""
         parts.append(f"залишок: {format_amount(product.count or 0)}{unit_str}")
     base = ", ".join(parts)
     storage_title = product.storage.title if product.storage is not None else None
@@ -113,7 +116,11 @@ def format_request_units_summary(
 
 def format_request_position_qty_with_units(pc: RequestProductsCatalog) -> str:
     """Кількість за позицією заявки + (за наявності) перелік конкретних одиниць ТМЦ."""
-    unit = pc.product.unit if pc.product is not None else ""
+    unit = (
+        measure_unit(pc.product.divisible, pc.product.unit, pc.product.capacity_unit)
+        if pc.product is not None
+        else ""
+    )
     qty = format_request_qty(pc.count, pc.part_amount, unit)
     if pc.products:
         return f"{qty} [{format_request_units_summary(pc.products, pc.product)}]"
@@ -379,7 +386,13 @@ class _RequestFormState(rx.State, mixin=True):
             key=lambda c: c[0].lower(),
         )
         self._catalog_info = {
-            p.id: (p.divisible, p.capacity, p.unit, p.uniq) for p in catalog
+            p.id: (
+                p.divisible,
+                p.capacity,
+                measure_unit(p.divisible, p.unit, p.capacity_unit),
+                p.uniq,
+            )
+            for p in catalog
         }
         self._catalog_category_by_id = {
             str(p.id): p.id_category for p in catalog
@@ -1158,7 +1171,11 @@ class ViewRequestsState(AuditHistoryMixin, AppState):
                 (
                     pc.id_product_catalog,
                     pc.product.title,
-                    format_request_qty(pc.count, pc.part_amount, pc.product.unit),
+                    format_request_qty(
+                        pc.count,
+                        pc.part_amount,
+                        measure_unit(pc.product.divisible, pc.product.unit, pc.product.capacity_unit),
+                    ),
                     build_units_badge_label(detail_rows),
                     len(detail_rows) > 0,
                     is_expanded,
@@ -1288,7 +1305,11 @@ class ProcessRequestsState(AppState):
                 (
                     pc.id_product_catalog,
                     pc.product.title,
-                    format_request_qty(pc.count, pc.part_amount, pc.product.unit),
+                    format_request_qty(
+                        pc.count,
+                        pc.part_amount,
+                        measure_unit(pc.product.divisible, pc.product.unit, pc.product.capacity_unit),
+                    ),
                     build_units_badge_label(detail_rows),
                     len(detail_rows) > 0,
                     is_expanded,

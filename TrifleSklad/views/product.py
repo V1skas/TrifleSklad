@@ -34,7 +34,8 @@ _PRODUCT_CHIPS = [
     ("excluded", "Є поза обліком"),
 ]
 
-_QUICK_UNITS = ("шт", "м", "уп", "компл", "кг", "л")
+_QUICK_UNITS = ("шт", "бух", "уп", "компл", "м", "кг", "л")
+_QUICK_CAPACITY_UNITS = ("м", "шт", "л", "кг", "см")
 
 
 def _params_cell(item: CatalogProductRow) -> rx.Component:
@@ -43,7 +44,7 @@ def _params_cell(item: CatalogProductRow) -> rx.Component:
         item.divisible,
         item.no_fixed_capacity,
         item.capacity_label,
-        item.unit,
+        item.capacity_unit,
         item.has_excluded,
     )
 
@@ -76,7 +77,7 @@ def _product_table_row(item: CatalogProductRow) -> rx.Component:
                         rx.color("gray", 9),
                     ),
                 ),
-                rx.text(f"({item.units_count_label} од.)", size="1", color="gray"),
+                rx.text(f"({item.units_count_label} {item.whole_unit_label})", size="1", color="gray"),
                 spacing="1",
                 align="center",
             ),
@@ -290,7 +291,7 @@ def _drawer_breakdown_row(row: StorageBreakdownRow) -> rx.Component:
         rx.table.cell(
             rx.vstack(
                 rx.text(row.total_count_label, weight="medium", size="2"),
-                rx.text(f"од.: {row.units_label}", size="1", color="gray"),
+                rx.text(row.units_label, size="1", color="gray"),
                 spacing="0",
                 align="end",
             ),
@@ -752,6 +753,37 @@ def _form_fields(state, uniq_disabled: bool) -> rx.Component:
                 width="100%",
                 disabled=state.uniq | state.no_fixed_capacity,
             ),
+            rx.text(
+                rx.cond(state.divisible, "*Одиниця виміру ємності", "Одиниця виміру ємності"),
+                weight="medium",
+                size="2",
+            ),
+            controls.input_field(
+                list="units-datalist",
+                value=state.capacity_unit,
+                on_change=state.set_capacity_unit,
+                placeholder="Наприклад: м, шт, л, кг…",
+                width="100%",
+                disabled=state.uniq | ~state.divisible,
+            ),
+            rx.flex(
+                *[
+                    rx.button(
+                        u,
+                        variant=rx.cond(state.capacity_unit == u, "solid", "soft"),
+                        color_scheme=rx.cond(state.capacity_unit == u, "blue", "gray"),
+                        size="1",
+                        radius="full",
+                        type="button",
+                        disabled=state.uniq | ~state.divisible,
+                        on_click=state.set_capacity_unit(u),
+                    )
+                    for u in _QUICK_CAPACITY_UNITS
+                ],
+                wrap="wrap",
+                spacing="1",
+                width="100%",
+            ),
             rx.checkbox(
                 "Має серійний номер",
                 checked=state.uniq,
@@ -1113,6 +1145,17 @@ def view_page_content() -> rx.Component:
                             ViewProductsState.no_fixed_capacity,
                             "∞",
                             ViewProductsState.capacity,
+                        ),
+                    ),
+                ),
+                rx.cond(
+                    ViewProductsState.divisible,
+                    catalog_ui.data_row(
+                        "Одиниця виміру ємності",
+                        rx.cond(
+                            ViewProductsState.capacity_unit != "",
+                            ViewProductsState.capacity_unit,
+                            "—",
                         ),
                     ),
                 ),

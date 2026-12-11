@@ -49,7 +49,7 @@ from TrifleSklad.audit.labels import (
     snapshot_position_lines,
     snapshot_unit_rows,
 )
-from TrifleSklad.declared import MovementsStatus, MovementsType, RequestStatus, StorageType, sale_line_cost
+from TrifleSklad.declared import MovementsStatus, MovementsType, RequestStatus, StorageType, measure_unit, sale_line_cost
 from TrifleSklad.models import (
     Admission,
     ClientIssue,
@@ -613,12 +613,17 @@ class ProductCatalogDAO:
 
     @classmethod
     def get_list_units(cls) -> list[str]:
-        statement = select(ProductCatalog.unit).distinct()
-        
+        stmt_unit = select(ProductCatalog.unit).where(ProductCatalog.is_deleted == False).distinct()
+        stmt_cap_unit = (
+            select(ProductCatalog.capacity_unit)
+            .where(ProductCatalog.is_deleted == False)
+            .where(ProductCatalog.capacity_unit.is_not(None))
+            .distinct()
+        )
         with rx.session() as session:
-            units_from_db = session.exec(statement).all()
-            uniq_units = sorted([u.strip() for u in units_from_db if u])
-            
+            units_from_db = list(session.exec(stmt_unit).all()) + list(session.exec(stmt_cap_unit).all())
+            uniq_units = sorted({u.strip() for u in units_from_db if u and u.strip()})
+
         return uniq_units
         
     @classmethod
@@ -1859,6 +1864,7 @@ class ProductDAO:
                 ProductCatalog.divisible,
                 ProductCatalog.capacity,
                 ProductCatalog.no_fixed_capacity,
+                ProductCatalog.capacity_unit,
             )
             .join(Product, Product.id_product_catalog == ProductCatalog.id)
             .join(Storage, Storage.id == Product.id_storage)
@@ -1871,6 +1877,7 @@ class ProductDAO:
                 ProductCatalog.divisible,
                 ProductCatalog.capacity,
                 ProductCatalog.no_fixed_capacity,
+                ProductCatalog.capacity_unit,
             )
         )
         if catalog_id is not None:
@@ -1932,6 +1939,7 @@ class ProductDAO:
                     bool(row[5]),
                     row[6] or 0,
                     bool(row[7]),
+                    row[8],
                 )
                 for row in rows
             ]
@@ -2029,6 +2037,7 @@ class ProductDAO:
             ProductCatalog.unit,
             ProductCatalog.divisible,
             ProductCatalog.uniq,
+            ProductCatalog.capacity_unit,
         )
         if catalog_id is not None:
             cat_stmt = cat_stmt.where(ProductCatalog.id == catalog_id)
@@ -2042,7 +2051,8 @@ class ProductDAO:
         if not cat_rows:
             return []
         catalogs_by_id = {
-            row[0]: (row[1], row[2], bool(row[3]), bool(row[4])) for row in cat_rows
+            row[0]: (row[1], measure_unit(bool(row[3]), row[2], row[5]), bool(row[3]), bool(row[4]))
+            for row in cat_rows
         }
         eligible_catalog_ids = list(catalogs_by_id.keys())
 
@@ -3251,6 +3261,7 @@ class MovementDAO:
                 func.count(func.distinct(Movement.id)),
                 ProductCatalog.divisible,
                 ProductCatalog.uniq,
+                ProductCatalog.capacity_unit,
             )
             .join(
                 MovementProductsCatalog,
@@ -3269,6 +3280,7 @@ class MovementDAO:
                 ProductCategory.title,
                 ProductCatalog.divisible,
                 ProductCatalog.uniq,
+                ProductCatalog.capacity_unit,
             )
             .order_by(ProductCatalog.title)
             .offset(skip)
@@ -3286,6 +3298,7 @@ class MovementDAO:
                     int(row[4] or 0),
                     bool(row[5]),
                     bool(row[6]),
+                    row[7],
                 )
                 for row in rows
             ]

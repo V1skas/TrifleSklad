@@ -5,7 +5,12 @@ import reflex as rx
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
 from TrifleSklad.dao_legacy import MovementDAO, ProductCatalogDAO, ProductDAO
-from TrifleSklad.declared import format_amount, movements_status_list, movements_type_list
+from TrifleSklad.declared import (
+    format_amount,
+    measure_unit,
+    movements_status_list,
+    movements_type_list,
+)
 from TrifleSklad.models import Product
 from TrifleSklad.movement.list_mixin import ALL, SCROLL_TOP_SCRIPT
 from TrifleSklad.services.setting import SettingsService
@@ -217,6 +222,12 @@ class ViewUnitsReportState(AppState):
         )
 
     @rx.var
+    def unit_capacity_unit(self) -> str:
+        if self.unit is None or self.unit.product_catalog is None:
+            return "—"
+        return (self.unit.product_catalog.capacity_unit or "").strip() or "—"
+
+    @rx.var
     def unit_serial(self) -> str:
         return self.unit.serial_number if self.unit is not None and self.unit.serial_number else "—"
 
@@ -266,9 +277,15 @@ class ViewUnitsReportState(AppState):
         if self.unit is None or self.unit.product_catalog is None:
             return "—"
         count = format_amount(self.unit.count)
+        cap_unit = measure_unit(
+            True,
+            self.unit.product_catalog.unit,
+            self.unit.product_catalog.capacity_unit,
+        )
+        suffix = f" {cap_unit}" if cap_unit else ""
         if self.unit.product_catalog.no_fixed_capacity:
-            return f"{count}/∞ {self.unit.product_catalog.unit}"
-        return f"{count}/{format_amount(self.unit.product_catalog.capacity)} {self.unit.product_catalog.unit}"
+            return f"{count}/∞{suffix}"
+        return f"{count}/{format_amount(self.unit.product_catalog.capacity)}{suffix}"
 
     @rx.var
     def unit_excluded(self) -> bool:

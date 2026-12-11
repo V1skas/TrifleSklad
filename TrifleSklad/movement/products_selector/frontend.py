@@ -27,9 +27,17 @@ def product_detail_line(item: Tuple[int, Product]) -> rx.Component:
                 # Без фіксованої ємності — максимум невідомий, показуємо ∞.
                 rx.cond(
                     item[1].product_catalog.no_fixed_capacity,
-                    f"Залишок: {item[1].count}/∞ {item[1].product_catalog.unit}",
-                    f"Залишок: {item[1].count}/{ProductsSelectorState.capacity_labels[item[1].id]} "
-                    f"{item[1].product_catalog.unit}",
+                    rx.cond(
+                        item[1].product_catalog.capacity_unit,
+                        f"Залишок: {item[1].count}/∞ {item[1].product_catalog.capacity_unit}",
+                        f"Залишок: {item[1].count}/∞",
+                    ),
+                    rx.cond(
+                        item[1].product_catalog.capacity_unit,
+                        f"Залишок: {item[1].count}/{ProductsSelectorState.capacity_labels[item[1].id]} "
+                        f"{item[1].product_catalog.capacity_unit}",
+                        f"Залишок: {item[1].count}/{ProductsSelectorState.capacity_labels[item[1].id]}",
+                    ),
                 ),
                 size="1",
                 user_select="none",

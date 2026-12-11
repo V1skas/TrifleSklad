@@ -202,6 +202,8 @@ class ProductCatalog(rx.Model, table=True):
     description: Optional[str] = Field(default=None, sa_column=Column("description", Text, nullable=True))
     id_category: Optional[int] = Field(default=None, foreign_key="product_categories.id")
     unit: str = Field(default="", sa_column=Column("unit", Text, nullable=False))
+    # Одиниця виміру ємності/подільної частини (лише для подільних ТМЦ, напр. «м», «л»).
+    capacity_unit: Optional[str] = Field(default=None, sa_column=Column("capacity_unit", Text, nullable=True))
     divisible: bool = Field(default=False, nullable=False)
     uniq: bool = Field(default=False, nullable=False)
     capacity: float = Field(default=0, nullable=False)

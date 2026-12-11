@@ -14,7 +14,9 @@ from TrifleSklad.declared import (
     StorageType,
     format_amount,
     format_transferred_qty,
+    measure_unit,
     storage_type_list,
+    whole_unit_label,
 )
 from TrifleSklad.models import ProductCatalog
 from TrifleSklad.services._catalog_helpers import (
@@ -114,7 +116,9 @@ class ProductCatalogService:
                         cap_label = "—"
 
                     unit_str = (item.unit or "").strip()
-                    stock_label = f"{format_amount(total_stock)} {unit_str}".strip()
+                    cap_unit_str = (item.capacity_unit or "").strip()
+                    stock_unit = measure_unit(bool(item.divisible), unit_str, cap_unit_str)
+                    stock_label = f"{format_amount(total_stock)} {stock_unit}".strip()
                     units_label = format_transferred_qty(
                         total_stock,
                         units_cnt,
@@ -130,6 +134,8 @@ class ProductCatalogService:
                             category_id=item.id_category,
                             category_title=item.category.title if item.category is not None else "—",
                             unit=unit_str,
+                            capacity_unit=cap_unit_str,
+                            whole_unit_label=whole_unit_label(unit_str),
                             divisible=bool(item.divisible),
                             uniq=bool(item.uniq),
                             no_fixed_capacity=bool(item.no_fixed_capacity),
@@ -208,7 +214,10 @@ class ProductCatalogService:
                     catalog_id, (0.0, 0, 0, 0)
                 )
                 unit_str = (item.unit or "").strip() if item is not None else ""
-                stock_label = f"{format_amount(total_stock)} {unit_str}".strip()
+                cap_unit_str = (item.capacity_unit or "").strip() if item is not None else ""
+                divisible = bool(item.divisible) if item is not None else False
+                stock_unit = measure_unit(divisible, unit_str, cap_unit_str)
+                stock_label = f"{format_amount(total_stock)} {stock_unit}".strip()
                 return stock_label, units_cnt, storages_cnt, excl_cnt
         except Exception as e:
             print(f"[ProductCatalogService][get_catalog_summary_stats][ERROR] {e}")
@@ -220,6 +229,7 @@ class ProductCatalogService:
             with rx.session() as session:
                 item = ProductCatalogDao.get_by_id(catalog_id, session, with_del=True)
                 unit_str = (item.unit or "").strip() if item is not None else ""
+                cap_unit_str = (item.capacity_unit or "").strip() if item is not None else ""
                 divisible = bool(item.divisible) if item is not None else False
                 by_type = {
                     st_type: (total, u_cnt, excl_cnt)
@@ -243,12 +253,13 @@ class ProductCatalogService:
                 )
                 cl_qty, cl_units, _ = by_type.get(StorageType.CLIENT, (0.0, 0, 0))
 
+                w_unit = whole_unit_label(unit_str)
                 return ProductSummaryStats(
-                    total_label=format_catalog_kpi_qty(tot_qty, tot_units, divisible, unit_str),
-                    warehouse_label=format_catalog_kpi_qty(wh_qty, wh_units, divisible, unit_str),
-                    sites_label=format_catalog_kpi_qty(site_qty, site_units, divisible, unit_str),
-                    clients_label=format_catalog_kpi_qty(cl_qty, cl_units, divisible, unit_str),
-                    excluded_label=f"{tot_excl} од.",
+                    total_label=format_catalog_kpi_qty(tot_qty, tot_units, divisible, unit_str, cap_unit_str),
+                    warehouse_label=format_catalog_kpi_qty(wh_qty, wh_units, divisible, unit_str, cap_unit_str),
+                    sites_label=format_catalog_kpi_qty(site_qty, site_units, divisible, unit_str, cap_unit_str),
+                    clients_label=format_catalog_kpi_qty(cl_qty, cl_units, divisible, unit_str, cap_unit_str),
+                    excluded_label=f"{tot_excl} {w_unit}",
                     excluded_count=tot_excl,
                 )
         except Exception as e:
@@ -272,16 +283,21 @@ class ProductCatalogService:
                     sort_specs=sort_specs,
                 )
                 unit_str = (catalog.unit or "").strip() if catalog is not None else ""
+                cap_unit_str = (catalog.capacity_unit or "").strip() if catalog is not None else ""
+                divisible = bool(catalog.divisible) if catalog is not None else False
+                stock_unit = measure_unit(divisible, unit_str, cap_unit_str)
+                w_unit = whole_unit_label(unit_str)
                 result: List[StorageBreakdownRow] = []
                 for sid, st_title, st_type, oid, o_title, total_cnt, units_cnt, excl_cnt in raw_rows:
                     if catalog is not None:
-                        u_label = format_transferred_qty(
+                        u_qty = format_transferred_qty(
                             float(total_cnt or 0.0),
                             int(units_cnt or 0),
                             catalog.divisible,
                             catalog.capacity,
                             catalog.no_fixed_capacity,
                         )
+                        u_label = f"{u_qty} {w_unit}"
                     else:
                         u_label = str(int(units_cnt or 0))
                     base_url = (
@@ -297,9 +313,10 @@ class ProductCatalogService:
                             storage_type_label=storage_type_list.get(st_type, "—"),
                             owner_id=oid,
                             owner_title=o_title,
-                            total_count_label=f"{format_amount(total_cnt)} {unit_str}".strip(),
+                            total_count_label=f"{format_amount(total_cnt)} {stock_unit}".strip(),
                             units_count=int(units_cnt or 0),
                             units_label=u_label,
+                            whole_unit_label=w_unit,
                             excluded_count=int(excl_cnt or 0),
                             storage_url=f"{base_url}{sid}",
                         )

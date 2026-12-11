@@ -43,9 +43,15 @@ class ProductCatalogDao:
 
     @staticmethod
     def get_list_units(session: Session) -> List[str]:
-        statement = select(ProductCatalog.unit).where(ProductCatalog.is_deleted == False).distinct()
-        units = session.exec(statement).all()
-        return sorted({u.strip() for u in units if u})
+        stmt_unit = select(ProductCatalog.unit).where(ProductCatalog.is_deleted == False).distinct()
+        stmt_cap_unit = (
+            select(ProductCatalog.capacity_unit)
+            .where(ProductCatalog.is_deleted == False)
+            .where(ProductCatalog.capacity_unit.is_not(None))
+            .distinct()
+        )
+        units = list(session.exec(stmt_unit).all()) + list(session.exec(stmt_cap_unit).all())
+        return sorted({u.strip() for u in units if u and u.strip()})
 
     @staticmethod
     def _build_catalog_filters(

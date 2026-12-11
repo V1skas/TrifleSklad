@@ -18,6 +18,7 @@ from TrifleSklad.declared import (
     MovementsType,
     StorageType,
     format_request_qty,
+    measure_unit,
     movements_status_list,
     movements_type_list,
 )
@@ -417,7 +418,11 @@ class AddIssueState(LookupCreatorsMixin, AppState):
             (
                 pc.id_product_catalog,
                 pc.product.title,
-                format_request_qty(pc.count, pc.part_amount, pc.product.unit),
+                format_request_qty(
+                    pc.count,
+                    pc.part_amount,
+                    measure_unit(pc.product.divisible, pc.product.unit, pc.product.capacity_unit),
+                ),
                 build_units_badge_label([
                     build_unit_detail_row(u, pc.product)
                     for u in sorted(pc.products or [], key=lambda p: p.id or 0)

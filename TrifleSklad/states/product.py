@@ -177,11 +177,17 @@ class ListProductsState(CatalogInspectorMixin, AppState):
         if self.selected_item is None:
             return ""
         unit = self.selected_item.unit or "без од. вим."
+        if self.selected_item.divisible and self.selected_item.capacity_unit:
+            return f"{self.selected_item.category_title} • {unit} / {self.selected_item.capacity_unit}"
         return f"{self.selected_item.category_title} • {unit}"
 
     @rx.var
     def drawer_capacity_label(self) -> str:
-        return self.selected_item.capacity_label if self.selected_item is not None else "—"
+        if self.selected_item is None:
+            return "—"
+        if self.selected_item.divisible and self.selected_item.capacity_unit:
+            return f"{self.selected_item.capacity_label} {self.selected_item.capacity_unit}".strip()
+        return self.selected_item.capacity_label
 
     @rx.var
     def drawer_total_stock_label(self) -> str:
@@ -189,7 +195,9 @@ class ListProductsState(CatalogInspectorMixin, AppState):
 
     @rx.var
     def drawer_units_count_label(self) -> str:
-        return self.selected_item.units_count_label if self.selected_item is not None else "0"
+        if self.selected_item is None:
+            return "0"
+        return f"{self.selected_item.units_count_label} {self.selected_item.whole_unit_label}".strip()
 
     @rx.var
     def drawer_storages_count(self) -> int:
@@ -532,6 +540,10 @@ class AddProductsState(CategoryCreateMixin, AppState):
         return self.item.unit if self.item is not None and self.item.unit is not None else ""
 
     @rx.var
+    def capacity_unit(self) -> str:
+        return self.item.capacity_unit if self.item is not None and self.item.capacity_unit is not None else ""
+
+    @rx.var
     def divisible(self) -> bool:
         return bool(self.item.divisible) if self.item is not None else False
 
@@ -560,6 +572,12 @@ class AddProductsState(CategoryCreateMixin, AppState):
         self.item.unit = value
 
     @rx.event
+    def set_capacity_unit(self, value: str):
+        if self.item.uniq or not self.item.divisible:
+            return
+        self.item.capacity_unit = value if value != "" else None
+
+    @rx.event
     def set_divisible(self, value: bool):
         if self.item.uniq:
             self.item.divisible = False
@@ -567,6 +585,7 @@ class AddProductsState(CategoryCreateMixin, AppState):
         self.item.divisible = value
         if not value:
             self.item.no_fixed_capacity = False
+            self.item.capacity_unit = None
 
     @rx.event
     def set_capacity(self, value: str):
@@ -596,6 +615,7 @@ class AddProductsState(CategoryCreateMixin, AppState):
             self.item.divisible = False
             self.item.capacity = 1
             self.item.no_fixed_capacity = False
+            self.item.capacity_unit = None
             self.capacity_input = "1"
 
     @rx.event
@@ -619,6 +639,14 @@ class AddProductsState(CategoryCreateMixin, AppState):
         ):
             yield rx.toast.warning("Для подільного ТМЦ потрібно вказати додатну місткість!")
             return
+        if self.item.divisible:
+            cap_unit = (self.item.capacity_unit or "").strip()
+            if not cap_unit:
+                yield rx.toast.warning("Для подільного ТМЦ вкажіть одиницю виміру ємності!")
+                return
+            self.item.capacity_unit = cap_unit
+        else:
+            self.item.capacity_unit = None
         if self.item.no_fixed_capacity:
             self.item.capacity = 0
         if self.item.uniq:
@@ -689,6 +717,10 @@ class EditProductsState(CategoryCreateMixin, AppState):
         return self.item.unit if self.item is not None and self.item.unit is not None else ""
 
     @rx.var
+    def capacity_unit(self) -> str:
+        return self.item.capacity_unit if self.item is not None and self.item.capacity_unit is not None else ""
+
+    @rx.var
     def divisible(self) -> bool:
         return bool(self.item.divisible) if self.item is not None else False
 
@@ -717,6 +749,12 @@ class EditProductsState(CategoryCreateMixin, AppState):
         self.item.unit = value
 
     @rx.event
+    def set_capacity_unit(self, value: str):
+        if self.item.uniq or not self.item.divisible:
+            return
+        self.item.capacity_unit = value if value != "" else None
+
+    @rx.event
     def set_divisible(self, value: bool):
         if self.item.uniq:
             self.item.divisible = False
@@ -724,6 +762,7 @@ class EditProductsState(CategoryCreateMixin, AppState):
         self.item.divisible = value
         if not value:
             self.item.no_fixed_capacity = False
+            self.item.capacity_unit = None
 
     @rx.event
     def set_capacity(self, value: str):
@@ -753,6 +792,7 @@ class EditProductsState(CategoryCreateMixin, AppState):
             self.item.divisible = False
             self.item.capacity = 1
             self.item.no_fixed_capacity = False
+            self.item.capacity_unit = None
             self.capacity_input = "1"
 
     @rx.event
@@ -776,6 +816,14 @@ class EditProductsState(CategoryCreateMixin, AppState):
         ):
             yield rx.toast.warning("Для подільного ТМЦ потрібно вказати додатну місткість!")
             return
+        if self.item.divisible:
+            cap_unit = (self.item.capacity_unit or "").strip()
+            if not cap_unit:
+                yield rx.toast.warning("Для подільного ТМЦ вкажіть одиницю виміру ємності!")
+                return
+            self.item.capacity_unit = cap_unit
+        else:
+            self.item.capacity_unit = None
         if self.item.no_fixed_capacity:
             self.item.capacity = 0
         if self.item.uniq:
@@ -854,6 +902,10 @@ class ViewProductsState(CatalogViewMixin, AuditHistoryMixin, AppState):
     @rx.var
     def unit(self) -> str:
         return self.item.unit if self.item is not None and self.item.unit is not None else ""
+
+    @rx.var
+    def capacity_unit(self) -> str:
+        return self.item.capacity_unit if self.item is not None and self.item.capacity_unit is not None else ""
 
     @rx.var
     def divisible(self) -> bool:

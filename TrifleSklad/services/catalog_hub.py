@@ -6,7 +6,7 @@ from sqlmodel import col, select
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action as SystemAction
-from TrifleSklad.declared import MovementsStatus, StorageType, storage_type_list
+from TrifleSklad.declared import MovementsStatus, StorageType, measure_unit, storage_type_list
 from TrifleSklad.models import (
     ClientIssue,
     Movement,
@@ -140,6 +140,8 @@ class CatalogHubService:
                         col(ProductCatalog.id),
                         col(ProductCatalog.title),
                         col(ProductCatalog.unit),
+                        col(ProductCatalog.divisible),
+                        col(ProductCatalog.capacity_unit),
                         col(ProductCategory.title),
                     )
                     .join(
@@ -157,10 +159,10 @@ class CatalogHubService:
                         id=pid,
                         title=title,
                         category_title=cat_title or "—",
-                        unit=unit or "",
+                        unit=measure_unit(bool(divisible), unit, cap_unit),
                         url=f"{routes.CATALOG_PRODUCTS_VIEW_ID}{pid}",
                     )
-                    for pid, title, unit, cat_title in rows
+                    for pid, title, unit, divisible, cap_unit, cat_title in rows
                 ]
                 return zero_items, zero_total
         except Exception as e:

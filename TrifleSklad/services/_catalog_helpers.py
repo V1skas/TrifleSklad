@@ -7,8 +7,10 @@ from TrifleSklad import routes
 from TrifleSklad.declared import (
     format_amount,
     format_transferred_qty,
+    measure_unit,
     movements_status_list,
     movements_type_list,
+    whole_unit_label,
 )
 from TrifleSklad.models import Movement, Product, ProductCatalog, ProductCategory, Storage
 from TrifleSklad.services.catalog_dto import BalancePositionRow, CatalogMovementRow
@@ -38,7 +40,8 @@ def unit_remain_text(unit: Product, catalog: Optional[ProductCatalog]) -> str:
     """Людиночитний залишок одиниці ТМЦ з урахуванням подільності та ∞."""
     if catalog is None:
         return format_amount(unit.count)
-    unit_name = f" {catalog.unit}".rstrip() if catalog.unit else ""
+    m_unit = measure_unit(bool(catalog.divisible), catalog.unit, catalog.capacity_unit)
+    unit_name = f" {m_unit}" if m_unit else ""
     if not catalog.divisible:
         return f"{format_amount(unit.count)}{unit_name}"
     cnt = format_amount(unit.count)
@@ -50,17 +53,23 @@ def unit_remain_text(unit: Product, catalog: Optional[ProductCatalog]) -> str:
 
 
 def format_catalog_kpi_qty(
-    total_qty: float, units_cnt: int, divisible: bool, unit: str
+    total_qty: float,
+    units_cnt: int,
+    divisible: bool,
+    unit: str,
+    capacity_unit: Optional[str] = None,
 ) -> str:
     """Форматує значення для верхніх KPI-карток позиції ТМЦ:
-    - для подільного товару: `3 шт (250 м)`
-    - для неподільного товару: `5 шт`
+    - для подільного товару: `3 бух (250 м)` (якщо unit порожній — `3 од. (...)`);
+    - для неподільного товару: `5 шт`.
     """
-    unit_clean = (unit or "").strip()
     amt = format_amount(total_qty)
     if divisible:
-        inner = f"{amt} {unit_clean}".strip()
-        return f"{int(units_cnt)} шт ({inner})"
+        w_unit = whole_unit_label(unit)
+        c_unit = measure_unit(True, unit, capacity_unit)
+        inner = f"{amt} {c_unit}".strip()
+        return f"{int(units_cnt)} {w_unit} ({inner})"
+    unit_clean = (unit or "").strip()
     return f"{amt} {unit_clean}".strip()
 
 
@@ -190,6 +199,7 @@ def query_balance_positions(
             col(ProductCatalog.id),
             col(ProductCatalog.title),
             col(ProductCatalog.unit),
+            col(ProductCatalog.capacity_unit),
             col(ProductCatalog.uniq),
             col(ProductCatalog.divisible),
             col(ProductCatalog.capacity),
@@ -227,6 +237,7 @@ def query_balance_positions(
         col(ProductCatalog.id),
         col(ProductCatalog.title),
         col(ProductCatalog.unit),
+        col(ProductCatalog.capacity_unit),
         col(ProductCatalog.uniq),
         col(ProductCatalog.divisible),
         col(ProductCatalog.capacity),
@@ -255,6 +266,7 @@ def query_balance_positions(
         cat_id,
         cat_title,
         unit,
+        capacity_unit,
         uniq,
         divisible,
         capacity,
@@ -269,6 +281,8 @@ def query_balance_positions(
         units_cnt = int(units_cnt_raw or 0)
         excl_cnt = int(excl_cnt_raw or 0)
         unit_str = (unit or "").strip()
+        cap_unit_str = (capacity_unit or "").strip()
+        stock_unit = measure_unit(bool(divisible), unit_str, cap_unit_str)
         if no_fixed_capacity:
             cap_label = "∞"
         elif divisible:
@@ -281,12 +295,14 @@ def query_balance_positions(
                 title=str(cat_title or "—"),
                 category_title=str(category_title or "—"),
                 unit=unit_str,
+                capacity_unit=cap_unit_str,
+                whole_unit_label=whole_unit_label(unit_str),
                 uniq=bool(uniq),
                 divisible=bool(divisible),
                 no_fixed_capacity=bool(no_fixed_capacity),
                 capacity_label=cap_label,
                 total_stock=total_stock,
-                total_stock_label=f"{format_amount(total_stock)} {unit_str}".strip(),
+                total_stock_label=f"{format_amount(total_stock)} {stock_unit}".strip(),
                 units_count=units_cnt,
                 units_count_label=format_transferred_qty(
                     total_stock,
