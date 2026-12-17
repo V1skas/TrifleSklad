@@ -19,6 +19,7 @@ from TrifleSklad.states.catalog_inspector_mixin import (
     measure_catalog_table_event,
 )
 from TrifleSklad.states.catalog_view_mixin import CatalogViewMixin
+from TrifleSklad.states.lookup_mixin import LookupMixin
 from TrifleSklad.states.storage_inspector_mixin import StorageInspectorMixin
 
 _NON_CLIENT_STORAGE_TYPES = [t for t in storage_type_list if t != StorageType.CLIENT]
@@ -277,10 +278,9 @@ class ListStorageState(StorageInspectorMixin, CatalogInspectorMixin, AppState):
         return rx.redirect(routes.CATALOG_STORAGES_ADD)
 
 
-class AddStorageState(AppState):
+class AddStorageState(LookupMixin, AppState):
     item: Storage = Storage(type=0, title="")
     in_process: bool = False
-    list_workers: List[Tuple[str, str]] = []
 
     @rx.event
     def on_load(self):
@@ -289,7 +289,11 @@ class AddStorageState(AppState):
             yield guard
             return
         self.item = Storage(type=0, title="")
-        self.list_workers = [(str(w.id), w.fio) for w in WorkerDAO.get_all()]
+        self.lookup_init_slot("responsible", "worker", selected_id="")
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "responsible":
+            self.item.id_responsible = int(item_id) if item_id.isdigit() else 0
 
     @rx.var
     def storage_type_id(self) -> str:
@@ -350,7 +354,7 @@ class AddStorageState(AppState):
         if not self.item.type or self.item.type <= 0:
             yield rx.toast.warning("Оберіть тип!")
             return
-        if self.item.id_responsible not in [int(w[0]) for w in self.list_workers]:
+        if not self.item.id_responsible or WorkerDAO.get_by_id(str(self.item.id_responsible)) is None:
             yield rx.toast.warning("Відповідальний вказаний некоректно!")
             return
         try:
@@ -368,10 +372,9 @@ class AddStorageState(AppState):
             yield rx.toast.error("Під час виконання запиту трапилась помилка. Спробуйте ще раз.")
 
 
-class EditStorageState(AppState):
+class EditStorageState(LookupMixin, AppState):
     item: Storage = Storage(type=0, title="")
     in_process: bool = False
-    list_workers: List[Tuple[str, str]] = []
 
     @rx.event
     def on_load(self, id: str = ""):
@@ -389,11 +392,15 @@ class EditStorageState(AppState):
                 yield rx.toast.error("Запис не було знайдено")
                 return
             self.item = item
-            self.list_workers = [(str(w.id), w.fio) for w in WorkerDAO.get_all()]
+            self.lookup_init_slot("responsible", "worker", selected_id=self.id_responsible)
             self.in_process = False
         except Exception:
             self.in_process = False
             yield rx.toast.error("Під час виконання запиту сталася помилка. Спробуйте знову.")
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "responsible":
+            self.item.id_responsible = int(item_id) if item_id.isdigit() else 0
 
     @rx.var
     def storage_type_id(self) -> str:
@@ -454,7 +461,7 @@ class EditStorageState(AppState):
         if not self.item.type or self.item.type <= 0:
             yield rx.toast.warning("Оберіть тип!")
             return
-        if self.item.id_responsible not in [int(w[0]) for w in self.list_workers]:
+        if not self.item.id_responsible or WorkerDAO.get_by_id(str(self.item.id_responsible)) is None:
             yield rx.toast.warning("Відповідальний вказаний некоректно!")
             return
         try:

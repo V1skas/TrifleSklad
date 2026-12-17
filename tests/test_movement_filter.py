@@ -7,8 +7,8 @@
 Семантика — «містить будь-яку з обраних позицій» (OR)."""
 
 from TrifleSklad import models
-from TrifleSklad.dao_legacy import IssueDAO, MovementDAO
-from TrifleSklad.declared import MovementsType
+from TrifleSklad.dao_legacy import ClientIssueDAO, IssueDAO, MovementDAO
+from TrifleSklad.declared import MovementsType, StorageType
 from tests.conftest import make_movement, make_unit
 
 
@@ -73,3 +73,36 @@ def test_typed_dao_filters_by_contained_catalog_via_subquery(rx_session, session
 
     _, unfiltered = IssueDAO.get_paginated()
     assert {i.id for i in unfiltered} == {m_cable.id, m_device.id}
+
+
+def test_client_issue_dao_filters_by_destination_storage(rx_session, session, catalog, places):
+    _, device = catalog
+    warehouse, _, _, owner, _ = places
+    client1 = models.Storage(title="Клієнт А", type=StorageType.CLIENT)
+    client2 = models.Storage(title="Клієнт Б", type=StorageType.CLIENT)
+    worker = models.Worker(fio="Відповідальний 1")
+    session.add_all([client1, client2, worker])
+    session.commit()
+
+    u1 = make_unit(session, device, warehouse, owner, serial="SN-C1")
+    u2 = make_unit(session, device, warehouse, owner, serial="SN-C2")
+    m1 = make_movement(
+        session, MovementsType.CLIENT_ISSUE, [u1],
+        incoming_storage=warehouse, incoming_owner=owner, destination_storage=client1,
+    )
+    m2 = make_movement(
+        session, MovementsType.CLIENT_ISSUE, [u2],
+        incoming_storage=warehouse, incoming_owner=owner, destination_storage=client2,
+    )
+    session.add(models.ClientIssue(id=m1.id, id_recipient=worker.id, installation_address="Адреса 1"))
+    session.add(models.ClientIssue(id=m2.id, id_recipient=worker.id, installation_address="Адреса 2"))
+    session.commit()
+
+    _, only_c1 = ClientIssueDAO.get_paginated(destination_storage=str(client1.id))
+    assert [ci.id for ci in only_c1] == [m1.id]
+
+    _, only_c2 = ClientIssueDAO.get_paginated(destination_storage=str(client2.id))
+    assert [ci.id for ci in only_c2] == [m2.id]
+
+    _, all_ci = ClientIssueDAO.get_paginated(destination_storage="all")
+    assert {ci.id for ci in all_ci} == {m1.id, m2.id}

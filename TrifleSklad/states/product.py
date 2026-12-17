@@ -4,6 +4,7 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
+from TrifleSklad.dao_legacy import StorageDAO
 from TrifleSklad.declared import StorageType, format_amount
 from TrifleSklad.models import ProductCatalog, ProductCategory
 from TrifleSklad.movement.list_mixin import SCROLL_TOP_SCRIPT
@@ -25,6 +26,7 @@ from TrifleSklad.states.catalog_inspector_mixin import (
     measure_catalog_table_event,
 )
 from TrifleSklad.states.catalog_view_mixin import CatalogViewMixin
+from TrifleSklad.states.lookup_mixin import LOOKUP_ALL, LookupMixin
 
 ALL = "all"
 
@@ -103,7 +105,7 @@ class CategoryCreateMixin(rx.State, mixin=True):
         yield rx.toast.success("Категорію створено та обрано!")
 
 
-class ListProductsState(CatalogInspectorMixin, AppState):
+class ListProductsState(LookupMixin, CatalogInspectorMixin, AppState):
     HISTORY_TABLE = "products"
     HISTORY_ACTION = Action.PRODUCTS_HISTORY
     HISTORY_DETAIL_ACTION = Action.PRODUCTS_HISTORY_DETAIL
@@ -126,7 +128,6 @@ class ListProductsState(CatalogInspectorMixin, AppState):
     drawer_units_offset: int = 0
     drawer_units_search: str = ""
     drawer_units_storage_id: str = ALL
-    drawer_storage_options: List[Tuple[str, str]] = []
     drawer_breakdown: List[StorageBreakdownRow] = []
     drawer_movements: List[CatalogMovementRow] = []
 
@@ -246,7 +247,12 @@ class ListProductsState(CatalogInspectorMixin, AppState):
         self.drawer_units_offset = 0
         self.drawer_units_search = ""
         self.drawer_units_storage_id = ALL
-        self.drawer_storage_options = []
+        self.lookup_init_slot(
+            "drawer_units_storage",
+            "storage",
+            selected_id=LOOKUP_ALL,
+            allow_all=True,
+        )
         self.drawer_breakdown = []
         self.drawer_movements = []
         self.history_entries = []
@@ -279,7 +285,13 @@ class ListProductsState(CatalogInspectorMixin, AppState):
     def _load_drawer_tab(self, tab: str) -> None:
         svc = ProductCatalogService()
         if tab == "units":
-            self.drawer_storage_options = svc.get_storage_options_for_catalog(self.selected_id)
+            if "drawer_units_storage" not in self.lookup_slots:
+                self.lookup_init_slot(
+                    "drawer_units_storage",
+                    "storage",
+                    selected_id=self.drawer_units_storage_id or LOOKUP_ALL,
+                    allow_all=True,
+                )
             self._load_drawer_units(reset=True)
         elif tab == "summary":
             self.drawer_breakdown = svc.get_storage_breakdown(self.selected_id)
@@ -442,10 +454,10 @@ class ListProductsState(CatalogInspectorMixin, AppState):
         self.drawer_units_search = value
         self._load_drawer_units(reset=True)
 
-    @rx.event
-    def set_drawer_units_storage_id(self, value: str):
-        self.drawer_units_storage_id = value or ALL
-        self._load_drawer_units(reset=True)
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "drawer_units_storage":
+            self.drawer_units_storage_id = ALL if item_id in ("", LOOKUP_ALL) else item_id
+            self._load_drawer_units(reset=True)
 
     @rx.event
     def load_more_drawer_units(self):
@@ -843,7 +855,7 @@ class EditProductsState(CategoryCreateMixin, AppState):
             yield rx.toast.error("Під час виконання запиту трапилась помилка. Спробуйте ще раз.")
 
 
-class ViewProductsState(CatalogViewMixin, AuditHistoryMixin, AppState):
+class ViewProductsState(LookupMixin, CatalogViewMixin, AuditHistoryMixin, AppState):
     HISTORY_TABLE = "products"
     HISTORY_ACTION = Action.PRODUCTS_HISTORY
     HISTORY_DETAIL_ACTION = Action.PRODUCTS_HISTORY_DETAIL
@@ -872,7 +884,6 @@ class ViewProductsState(CatalogViewMixin, AuditHistoryMixin, AppState):
     units_offset: int = 0
     units_search: str = ""
     units_storage_id: str = ALL
-    storage_options: List[Tuple[str, str]] = []
     movement_rows: List[CatalogMovementRow] = []
     movements_has_more: bool = False
     movements_offset: int = 0
@@ -988,14 +999,15 @@ class ViewProductsState(CatalogViewMixin, AuditHistoryMixin, AppState):
     def _sync_units_storage_options(self) -> None:
         if self.item is None:
             return
-        opts = ProductCatalogService().get_storage_options_for_catalog(
-            self.item.id,
-            storage_types=self.selected_storage_types,
+        if self.units_storage_id != ALL and self.units_storage_id.isdigit():
+            st_obj = StorageDAO.get_by_id(int(self.units_storage_id))
+            if st_obj is not None and st_obj.type not in self.selected_storage_types:
+                self.units_storage_id = ALL
+        self.lookup_update_filters(
+            "units_storage",
+            {"type_in": list(self.selected_storage_types)},
+            reset_selection=(self.units_storage_id == ALL),
         )
-        self.storage_options = opts
-        valid_ids = {opt[1] for opt in opts}
-        if self.units_storage_id != ALL and self.units_storage_id not in valid_ids:
-            self.units_storage_id = ALL
 
     def _on_table_sort_changed(self, table_key: str) -> None:
         if table_key == "stocks":
@@ -1061,6 +1073,13 @@ class ViewProductsState(CatalogViewMixin, AuditHistoryMixin, AppState):
             self._reset_view_filters_and_sorts()
             self.units_search = ""
             self.units_storage_id = ALL
+            self.lookup_init_slot(
+                "units_storage",
+                "storage",
+                filters={"type_in": list(self.selected_storage_types)},
+                selected_id=LOOKUP_ALL,
+                allow_all=True,
+            )
             self.breakdown_rows = []
             self.unit_rows = []
             self.units_has_more = False
@@ -1103,10 +1122,10 @@ class ViewProductsState(CatalogViewMixin, AuditHistoryMixin, AppState):
         self.units_search = value
         self._load_units(reset=True)
 
-    @rx.event
-    def set_units_storage_id(self, value: str):
-        self.units_storage_id = value or ALL
-        self._load_units(reset=True)
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "units_storage":
+            self.units_storage_id = ALL if item_id in ("", LOOKUP_ALL) else item_id
+            self._load_units(reset=True)
 
     @rx.event
     def load_more_units(self):

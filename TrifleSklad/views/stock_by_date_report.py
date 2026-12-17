@@ -1,44 +1,17 @@
 import reflex as rx
 
 from TrifleSklad import routes
-from TrifleSklad.movement.list_components import sortable_column_header
+from TrifleSklad.movement.list_components import (
+    filter_async_select,
+    filter_select,
+    sortable_column_header,
+)
 from TrifleSklad.states.stock_by_date_report import ALL, StockByDateReportState
 from TrifleSklad.views.auth import require_login
 from TrifleSklad.views.templates import controls
 from TrifleSklad.views.templates.layouts import header_subpage, page_wrapper
 
 State = StockByDateReportState
-
-
-def _filter_select(
-    label: str, value, options, on_change, search_value=None, on_search=None
-) -> rx.Component:
-    content = []
-    if on_search is not None:
-        content.append(
-            controls.input_field(
-                rx.input.slot(rx.icon("search")),
-                placeholder="Пошук",
-                value=search_value,
-                on_change=on_search,
-                width="100%",
-                margin_bottom="0.5em",
-            )
-        )
-    content.append(rx.select.item("Усі", value=ALL))
-    content.append(
-        rx.foreach(options, lambda opt: rx.select.item(opt[1], value=opt[0]))
-    )
-    return controls.filter_group(
-        label,
-        rx.select.root(
-            rx.select.trigger(placeholder="Усі", width="100%"),
-            rx.select.content(*content, width="100%"),
-            value=value,
-            on_change=on_change,
-            width="100%",
-        ),
-    )
 
 
 def _date_input(value, on_change) -> rx.Component:
@@ -76,19 +49,18 @@ def _filter_card() -> rx.Component:
                     "Станом на дату",
                     _date_input(State.target_date, State.on_change_target_date),
                 ),
-                _filter_select(
+                filter_select(
                     "Категорія",
                     State.filter_category_value,
                     State.list_categories,
                     State.on_change_category,
+                    value_first=True,
                 ),
-                _filter_select(
+                filter_async_select(
                     "Місце зберігання",
-                    State.filter_storage_value,
-                    State.filtered_list_storages,
-                    State.on_change_storage,
-                    search_value=State.search_storage,
-                    on_search=State.on_change_search_storage,
+                    State,
+                    "filter_storage",
+                    search_placeholder="Пошук за назвою або адресою...",
                 ),
                 controls.filter_group(
                     "Бухгалтерський облік",

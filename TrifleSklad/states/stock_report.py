@@ -19,11 +19,12 @@ from TrifleSklad.declared import (
     whole_unit_label,
 )
 from TrifleSklad.states.app import AppState
+from TrifleSklad.states.lookup_mixin import LOOKUP_ALL, LookupMixin
 
 ALL = "all"
 
 
-class StockReportState(AppState):
+class StockReportState(LookupMixin, AppState):
     in_progress: bool = True
 
     # (catalog_id, title, unit, «Загальна кількість», «Одиниць»); останні дві —
@@ -55,9 +56,7 @@ class StockReportState(AppState):
 
     _keep_dialog_on_return: bool = False
 
-    _catalog_cache: List[Tuple[str, str, str]] = []
     list_categories: List[Tuple[str, str]] = []
-    _storages_cache: List[Tuple[str, str, int]] = []
     list_owners: List[Tuple[str, str]] = []
 
     filter_catalog: str = ""
@@ -70,8 +69,6 @@ class StockReportState(AppState):
     exclude_department: bool = False
     exclude_client: bool = False
 
-    search_catalog: str = ""
-    search_storage: str = ""
     search_text: str = ""
 
     is_units_open: bool = False
@@ -96,39 +93,83 @@ class StockReportState(AppState):
             excluded.append(StorageType.CLIENT)
         return excluded
 
+    def _allowed_storage_types(self) -> List[int]:
+        excluded = set(self._excluded_types())
+        return [
+            t
+            for t in (
+                StorageType.WAREHOUSE,
+                StorageType.TECHNICAL_SITE,
+                StorageType.DEPARTMENT,
+                StorageType.CLIENT,
+            )
+            if t not in excluded
+        ]
+
+    def _init_lookup_slots(self):
+        cat_filters = {"category_id": self.filter_category} if self.filter_category else {}
+        self.lookup_init_slot(
+            "filter_catalog",
+            "product_catalog",
+            filters=cat_filters,
+            selected_id=self.filter_catalog or LOOKUP_ALL,
+            allow_all=True,
+        )
+        self.lookup_init_slot(
+            "filter_storage",
+            "storage",
+            filters={"type_in": self._allowed_storage_types()},
+            selected_id=self.filter_storage or LOOKUP_ALL,
+            allow_all=True,
+        )
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        val = "" if item_id in ("", LOOKUP_ALL) else item_id
+        if slot == "filter_catalog":
+            self.filter_catalog = val
+            self._reload()
+        elif slot == "filter_storage":
+            self.filter_storage = val
+            self._reload()
+
     def _load_filter_options(self):
-        self._catalog_cache = [
-            (str(c.id), c.title, str(c.id_category) if c.id_category else "")
-            for c in ProductCatalogDAO.get_all()
-        ]
         self.list_categories = ProductCategoryDAO.get_hierarchy_options()
-        self._storages_cache = [
-            (str(s.id), s.title, s.type) for s in StorageDAO.get_all()
-        ]
         self.list_owners = [(str(o.id), o.title) for o in OwnerDAO.get_all()]
 
     def _sync_catalog_filter(self):
-        if self.filter_catalog == "" or self.filter_category == "":
-            return
-        allowed = {
-            str(cid)
-            for cid in ProductCategoryDAO.get_self_and_children_ids(int(self.filter_category))
-        }
-        for cid, _title, cat in self._catalog_cache:
-            if cid == self.filter_catalog:
-                if cat not in allowed:
-                    self.filter_catalog = ""
-                break
+        if self.filter_catalog != "" and self.filter_category != "":
+            allowed = {
+                str(cid)
+                for cid in ProductCategoryDAO.get_self_and_children_ids(int(self.filter_category))
+            }
+            cat_obj = (
+                ProductCatalogDAO.get_by_id(int(self.filter_catalog))
+                if self.filter_catalog.isdigit()
+                else None
+            )
+            cat_str = str(cat_obj.id_category) if cat_obj and cat_obj.id_category else ""
+            if cat_obj is None or cat_str not in allowed:
+                self.filter_catalog = ""
+        if "filter_catalog" in self.lookup_slots:
+            cat_filters = {"category_id": self.filter_category} if self.filter_category else {}
+            self.lookup_update_filters(
+                "filter_catalog",
+                cat_filters,
+                reset_selection=(self.filter_catalog == ""),
+            )
 
     def _sync_storage_filter(self):
-        if self.filter_storage == "":
-            return
         excluded = self._excluded_types()
-        for sid, _title, stype in self._storages_cache:
-            if sid == self.filter_storage:
-                if stype in excluded:
-                    self.filter_storage = ""
-                break
+        if self.filter_storage != "" and self.filter_storage.isdigit():
+            st_obj = StorageDAO.get_by_id(int(self.filter_storage))
+            if st_obj is not None and st_obj.type in excluded:
+                self.filter_storage = ""
+        if "filter_storage" in self.lookup_slots:
+            self.lookup_update_filters(
+                "filter_storage",
+                {"type_in": self._allowed_storage_types()},
+                reset_selection=(self.filter_storage == ""),
+            )
 
     def _reload(self):
         grouped = ProductDAO.get_stock_grouped(
@@ -169,50 +210,8 @@ class StockReportState(AppState):
         return len(self.rows) > 0
 
     @rx.var
-    def list_storages(self) -> List[Tuple[str, str]]:
-        excluded = self._excluded_types()
-        return [
-            (sid, title)
-            for sid, title, stype in self._storages_cache
-            if stype not in excluded
-        ]
-
-    @rx.var
-    def filtered_list_catalog(self) -> List[Tuple[str, str]]:
-        base = [
-            (cid, title)
-            for cid, title, cat in self._catalog_cache
-            if self.filter_category == "" or cat == self.filter_category
-        ]
-        term = self.search_catalog.strip().lower()
-        if term == "":
-            return base
-        return [c for c in base if term in c[1].lower()]
-
-    @rx.var
-    def filtered_list_storages(self) -> List[Tuple[str, str]]:
-        excluded = self._excluded_types()
-        base = [
-            (sid, title)
-            for sid, title, stype in self._storages_cache
-            if stype not in excluded
-        ]
-        term = self.search_storage.strip().lower()
-        if term == "":
-            return base
-        return [s for s in base if term in s[1].lower()]
-
-    @rx.var
-    def filter_catalog_value(self) -> str:
-        return self.filter_catalog if self.filter_catalog != "" else ALL
-
-    @rx.var
     def filter_category_value(self) -> str:
         return self.filter_category if self.filter_category != "" else ALL
-
-    @rx.var
-    def filter_storage_value(self) -> str:
-        return self.filter_storage if self.filter_storage != "" else ALL
 
     @rx.var
     def filter_owner_value(self) -> str:
@@ -271,6 +270,7 @@ class StockReportState(AppState):
             self.selected_title = ""
             self.selected_catalog_id = -1
 
+        self._init_lookup_slots()
         self._reload()
 
         # Повернення з детального перегляду одиниці — відновлюємо відкритий діалог
@@ -288,32 +288,14 @@ class StockReportState(AppState):
         self.in_progress = False
 
     @rx.event
-    def on_change_search_catalog(self, value: str):
-        self.search_catalog = value
-
-    @rx.event
-    def on_change_search_storage(self, value: str):
-        self.search_storage = value
-
-    @rx.event
     def on_change_search_text(self, value: str):
         self.search_text = value
-        self._reload()
-
-    @rx.event
-    def on_change_catalog(self, value: str):
-        self.filter_catalog = "" if value == ALL else value
         self._reload()
 
     @rx.event
     def on_change_category(self, value: str):
         self.filter_category = "" if value == ALL else value
         self._sync_catalog_filter()
-        self._reload()
-
-    @rx.event
-    def on_change_storage(self, value: str):
-        self.filter_storage = "" if value == ALL else value
         self._reload()
 
     @rx.event
@@ -363,6 +345,7 @@ class StockReportState(AppState):
         self.exclude_department = False
         self.exclude_client = False
         self.search_text = ""
+        self._init_lookup_slots()
         self._reload()
 
     def _load_units(self, catalog_id: int, title: str) -> None:

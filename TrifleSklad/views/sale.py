@@ -13,6 +13,7 @@ from TrifleSklad.movement.inline_creator_components import (
     worker_create_dialog,
 )
 from TrifleSklad.movement.list_components import (
+    filter_async_select,
     filter_button,
     filter_card,
     filter_select,
@@ -112,11 +113,10 @@ def list_page() -> rx.Component:
         rx.skeleton(list_page_content(), loading=ListSaleState.in_progress, height="100%"),
         filter_panel=filter_card(
             ListSaleState,
-            filter_select(
+            filter_async_select(
                 "Склад",
-                ListSaleState.filter_incoming_storage,
-                ListSaleState.list_warehouses,
-                ListSaleState.on_change_filter_incoming_storage,
+                ListSaleState,
+                "filter_incoming_storage",
             ),
             filter_select(
                 "Власник",
@@ -124,11 +124,10 @@ def list_page() -> rx.Component:
                 ListSaleState.list_owners,
                 ListSaleState.on_change_filter_incoming_owner,
             ),
-            filter_select(
+            filter_async_select(
                 "Відповідальний",
-                ListSaleState.filter_responsible,
-                ListSaleState.list_responsibles,
-                ListSaleState.on_change_filter_responsible,
+                ListSaleState,
+                "filter_responsible",
             ),
         ),
         on_mount=ListSaleState.on_load,
@@ -190,27 +189,10 @@ def _add_form() -> rx.Component:
                 width="100%",
             ),
             rx.text("*Склад:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.vstack(
-                        controls.search_field(
-                            value=AddSaleState.search_name_incoming_storage,
-                            on_change=AddSaleState.on_change_search_name_incoming_storage,
-                            placeholder="Введіть назву для пошуку",
-                            width="100%",
-                        ),
-                        rx.foreach(
-                            AddSaleState.list_storages,
-                            lambda storage: rx.select.item(storage[0], value=storage[1], width="100%"),
-                        ),
-                        width="100%",
-                    ),
-                    width="100%",
-                ),
-                required=True,
-                value=AddSaleState.id_incoming_storage,
-                on_change=AddSaleState.on_change_id_incoming_storage,
+            controls.async_select(
+                AddSaleState,
+                "incoming_storage",
+                placeholder="Оберіть зі списку",
             ),
             create_lookup_button(
                 Action.STORAGE_CREATE,
@@ -235,26 +217,11 @@ def _add_form() -> rx.Component:
             create_lookup_button(Action.OWNERS_CREATE, "Створити власника", AddSaleState.open_owner_create("")),
             owner_create_dialog(AddSaleState),
             rx.text("*Відповідальний:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    controls.input_field(
-                        rx.input.slot(rx.icon("search")),
-                        placeholder="Пошук за ПІБ",
-                        value=AddSaleState.search_responsible,
-                        on_change=AddSaleState.on_change_search_responsible,
-                        width="100%",
-                        margin_bottom="0.5em",
-                    ),
-                    rx.foreach(
-                        AddSaleState.filtered_list_workers,
-                        lambda worker: rx.select.item(worker[0], value=worker[1]),
-                    ),
-                    width="100%",
-                ),
-                required=True,
-                value=AddSaleState.id_responsible,
-                on_change=AddSaleState.on_change_id_responsible,
+            controls.async_select(
+                AddSaleState,
+                "responsible",
+                placeholder="Оберіть зі списку",
+                search_placeholder="Пошук за ПІБ…",
             ),
             create_lookup_button(Action.WORKERS_CREATE, "Створити співробітника", AddSaleState.open_worker_create),
             worker_create_dialog(AddSaleState),
@@ -315,19 +282,11 @@ def _edit_form() -> rx.Component:
             rx.text("*Дата:", weight="medium"),
             controls.input_field(value=EditSaleState.item.movement.date, type="date", required=True, disabled=True, width="100%"),
             rx.text("*Склад:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.foreach(
-                        EditSaleState.list_storages,
-                        lambda storage: rx.select.item(storage[0], value=storage[1], width="100%"),
-                    ),
-                    width="100%",
-                ),
-                required=True,
+            controls.async_select(
+                EditSaleState,
+                "incoming_storage",
+                placeholder="Оберіть зі списку",
                 disabled=EditSaleState.is_view_only_edit,
-                value=EditSaleState.id_incoming_storage,
-                on_change=EditSaleState.on_change_id_incoming_storage,
             ),
             rx.text("*Власник:", weight="medium"),
             rx.select.root(
@@ -345,19 +304,11 @@ def _edit_form() -> rx.Component:
                 on_change=EditSaleState.on_change_id_incoming_owner,
             ),
             rx.text("*Відповідальний:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.foreach(
-                        EditSaleState.list_workers,
-                        lambda worker: rx.select.item(worker[0], value=worker[1]),
-                    ),
-                    width="100%",
-                ),
-                required=True,
+            controls.async_select(
+                EditSaleState,
+                "responsible",
+                placeholder="Оберіть зі списку",
                 disabled=EditSaleState.is_view_only_edit,
-                value=EditSaleState.id_responsible,
-                on_change=EditSaleState.on_change_id_responsible,
             ),
             rx.text("*Статус:", weight="medium"),
             rx.select(

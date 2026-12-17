@@ -16,6 +16,7 @@ from TrifleSklad.movement.inline_creator_components import (
     supplier_create_dialog,
 )
 from TrifleSklad.movement.list_components import (
+    filter_async_select,
     filter_button,
     filter_card,
     filter_select,
@@ -439,17 +440,15 @@ def list_page() -> rx.Component:
         rx.skeleton(list_page_content(), loading=ListPostingState.in_progress, height="100%"),
         filter_panel=filter_card(
             ListPostingState,
-            filter_select(
+            filter_async_select(
                 "Постачальник",
-                ListPostingState.filter_supplier,
-                ListPostingState.list_suppliers,
-                ListPostingState.on_change_filter_supplier,
+                ListPostingState,
+                "filter_supplier",
             ),
-            filter_select(
+            filter_async_select(
                 "Склад призначення",
-                ListPostingState.filter_destination_storage,
-                ListPostingState.list_warehouses,
-                ListPostingState.on_change_filter_destination_storage,
+                ListPostingState,
+                "filter_destination_storage",
             ),
             filter_select(
                 "Власник призначення",
@@ -475,17 +474,11 @@ def _add_form() -> rx.Component:
                 on_change=AddPostingState.on_change_date,
             ),
             rx.text("Постачальник:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Не вказано", width="100%"),
-                rx.select.content(
-                    rx.foreach(
-                        AddPostingState.list_suppliers,
-                        lambda supplier: rx.select.item(supplier[0], value=supplier[1]),
-                    ),
-                    width="100%",
-                ),
-                value=AddPostingState.id_supplier,
-                on_change=AddPostingState.on_change_id_supplier,
+            controls.async_select(
+                AddPostingState,
+                "supplier",
+                placeholder="Не вказано",
+                clearable=True,
             ),
             create_lookup_button(
                 Action.SUPPLIERS_CREATE,
@@ -494,27 +487,10 @@ def _add_form() -> rx.Component:
             ),
             supplier_create_dialog(AddPostingState),
             rx.text("*Склад:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.vstack(
-                        controls.search_field(
-                            placeholder="Введіть назву для пошуку",
-                            width="100%",
-                            value=AddPostingState.search_name_destination_storage,
-                            on_change=AddPostingState.on_change_search_name_destination_storage,
-                        ),
-                        rx.foreach(
-                            AddPostingState.list_storages,
-                            lambda storage: rx.select.item(storage[0], value=storage[1], width="100%"),
-                        ),
-                        width="100%",
-                    ),
-                    width="100%",
-                ),
-                required=True,
-                value=AddPostingState.id_destination_storage,
-                on_change=AddPostingState.on_change_id_destination_storage,
+            controls.async_select(
+                AddPostingState,
+                "destination_storage",
+                placeholder="Оберіть зі списку",
             ),
             create_lookup_button(
                 Action.STORAGE_CREATE,
@@ -688,44 +664,19 @@ def _edit_form() -> rx.Component:
                 width="100%",
             ),
             rx.text("Постачальник:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Не вказано", width="100%"),
-                rx.select.content(
-                    rx.foreach(
-                        EditPostingState.list_suppliers,
-                        lambda supplier: rx.select.item(supplier[0], value=supplier[1]),
-                    ),
-                    width="100%",
-                ),
+            controls.async_select(
+                EditPostingState,
+                "supplier",
+                placeholder="Не вказано",
+                clearable=True,
                 disabled=EditPostingState.is_view_only_edit,
-                value=EditPostingState.id_supplier,
-                default_value=EditPostingState.id_supplier,
-                on_change=EditPostingState.on_change_id_supplier,
             ),
             rx.text("*Склад:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.vstack(
-                        controls.search_field(
-                            placeholder="Введіть назву для пошуку",
-                            width="100%",
-                            value=EditPostingState.search_name_destination_storage,
-                            on_change=EditPostingState.on_change_search_name_destination_storage,
-                        ),
-                        rx.foreach(
-                            EditPostingState.list_storages,
-                            lambda storage: rx.select.item(storage[0], value=storage[1], width="100%"),
-                        ),
-                        width="100%",
-                    ),
-                    width="100%",
-                ),
-                required=True,
+            controls.async_select(
+                EditPostingState,
+                "destination_storage",
+                placeholder="Оберіть зі списку",
                 disabled=EditPostingState.is_view_only_edit,
-                value=EditPostingState.id_destination_storage,
-                default_value=EditPostingState.id_destination_storage,
-                on_change=EditPostingState.on_change_id_destination_storage,
             ),
             rx.text("*Одержувач:", weight="medium"),
             rx.select.root(

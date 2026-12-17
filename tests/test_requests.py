@@ -23,16 +23,20 @@ def test_catalog_sorted_alphabetically_and_filtered(session, rx_session):
 
     state = AddRequestsState()
     state._load_form_lists()
+    state.lookup_open_change("catalog_position", True)
 
-    titles = [t for t, _id in state.list_catalog]
+    titles = [opt.label for opt in state.lookup_slots["catalog_position"].items]
     assert titles == ["Антена LTE", "Медіаконвертер", "Ящик монтажний"]
 
-    state.set_search_catalog("медіа")
-    assert [t for t, _id in state.filtered_catalog] == ["Медіаконвертер"]
+    state.lookup_search("catalog_position", "медіа")
+    assert [
+        opt.label for opt in state.lookup_slots["catalog_position"].items
+    ] == ["Медіаконвертер"]
 
-    # Якщо позицію вже обрано, вона лишається видимою навіть за іншого пошукового запиту.
-    state.set_new_position_catalog(str(a_item.id))
-    assert [t for t, _id in state.filtered_catalog] == ["Антена LTE", "Медіаконвертер"]
+    # Після вибору позиції selected_label зберігається у слоті незалежно від пошуку.
+    state.lookup_select("catalog_position", str(a_item.id), a_item.title)
+    assert state.new_position_catalog == str(a_item.id)
+    assert state.lookup_slots["catalog_position"].selected_label == "Антена LTE"
 
 
 def test_available_warehouse_units_filter(session, rx_session, catalog, places):
@@ -446,23 +450,29 @@ def test_catalog_category_filtering(session, rx_session):
 
     # Фільтрація за мережевим обладнанням
     state.set_filter_catalog_category(str(cat_net.id))
-    filtered_titles = [c[0] for c in state.filtered_catalog]
+    state.lookup_open_change("catalog_position", True)
+    filtered_titles = [
+        opt.label for opt in state.lookup_slots["catalog_position"].items
+    ]
     assert "Комутатор 24p" in filtered_titles
     assert "Маршрутизатор" in filtered_titles
     assert "Кабель UTP Cat5e" not in filtered_titles
 
     # Комбінація категорії та пошукового запиту
-    state.set_search_catalog("маршрут")
-    assert [c[0] for c in state.filtered_catalog] == ["Маршрутизатор"]
+    state.lookup_search("catalog_position", "маршрут")
+    assert [
+        opt.label for opt in state.lookup_slots["catalog_position"].items
+    ] == ["Маршрутизатор"]
 
-    # Вибір позиції через select_catalog_position закриває поповер
-    state.is_catalog_popover_open = True
-    state.select_catalog_position(str(rt.id))
+    # Вибір позиції через lookup_select закриває поповер і оновлює selected_label
+    state.lookup_select("catalog_position", str(rt.id), rt.title)
+    slot = state.lookup_slots["catalog_position"]
     assert state.new_position_catalog == str(rt.id)
-    assert state.is_catalog_popover_open is False
-    assert state.new_position_catalog_title == "Маршрутизатор"
+    assert slot.is_open is False
+    assert slot.selected_label == "Маршрутизатор"
 
     # Відкриття нового діалогу скидає фільтр категорії на 'all'
     state.open_position_dialog()
     assert state.filter_catalog_category == "all"
     assert state.new_position_catalog == ""
+    assert state.lookup_slots["catalog_position"].selected_id == ""

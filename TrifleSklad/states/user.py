@@ -1,16 +1,16 @@
-from typing import List, Optional, Sequence, Tuple
+from typing import Optional, Sequence
 
 import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action as ActionEnum
-from TrifleSklad.dao_legacy import WorkerDAO
 from TrifleSklad.models import User
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.user import UserService
 from TrifleSklad.states.actions_picker import ActionsPickerState
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
+from TrifleSklad.states.lookup_mixin import LookupMixin
 from TrifleSklad.states.role_selector import RoleSelectorState
 
 
@@ -40,11 +40,10 @@ class ListUserState(AppState):
         return rx.redirect(routes.ADMIN_USERS_ADD)
 
 
-class AddUserState(AppState):
+class AddUserState(LookupMixin, AppState):
     item: User = User()
     in_process: bool = False
     password: str = ""
-    list_workers: List[Tuple[str, str]] = []
 
     @rx.var
     def has_roles(self) -> bool:
@@ -70,7 +69,7 @@ class AddUserState(AppState):
             return
         self.item = User(roles=[], actions=[])
         self.password = ""
-        self.list_workers = [(w.fio, str(w.id)) for w in WorkerDAO.get_all()]
+        self.lookup_init_slot("worker", "worker", selected_id="")
         # list(...) — інакше в yield-подію потрапляє «жива» SQLAlchemy
         # InstrumentedList; Reflex робить deepcopy аргументів події при
         # ланцюжку подій, а deepcopy інструментованої колекції ламається на
@@ -82,9 +81,11 @@ class AddUserState(AppState):
     def set_login(self, value: str):
         self.item.login = value if value != "" else None
 
-    @rx.event
-    def set_id_worker(self, value: str):
-        self.item.id_worker = int(value) if value.isdigit() and int(value) > 0 else None
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "worker":
+            self.item.id_worker = (
+                int(item_id) if item_id.isdigit() and int(item_id) > 0 else None
+            )
 
     @rx.event
     def set_password(self, value: str):
@@ -137,11 +138,10 @@ class AddUserState(AppState):
             yield rx.toast.error("Під час виконання запиту трапилась помилка. Спробуйте ще раз.")
 
 
-class EditUserState(AppState):
+class EditUserState(LookupMixin, AppState):
     item: User = User()
     in_process: bool = False
     password: str = ""
-    list_workers: List[Tuple[str, str]] = []
 
     @rx.var
     def has_roles(self) -> bool:
@@ -172,7 +172,7 @@ class EditUserState(AppState):
                 return
             self.item = item
             self.password = ""
-            self.list_workers = [(w.fio, str(w.id)) for w in WorkerDAO.get_all()]
+            self.lookup_init_slot("worker", "worker", selected_id=self.id_worker)
             self.in_process = False
             yield RoleSelectorState.on_load(list(self.item.roles))
             yield ActionsPickerState.on_load(list(self.item.actions))
@@ -180,9 +180,11 @@ class EditUserState(AppState):
             self.in_process = False
             yield rx.toast.error("Під час виконання запиту сталася помилка. Спробуйте знову.")
 
-    @rx.event
-    def set_id_worker(self, value: str):
-        self.item.id_worker = int(value) if value.isdigit() and int(value) > 0 else None
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "worker":
+            self.item.id_worker = (
+                int(item_id) if item_id.isdigit() and int(item_id) > 0 else None
+            )
 
     @rx.event
     def set_password(self, value: str):

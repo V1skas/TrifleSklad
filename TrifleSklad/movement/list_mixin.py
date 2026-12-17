@@ -1,15 +1,17 @@
-from datetime import date
-from typing import ClassVar, Dict, List, Optional, Tuple
+from typing import ClassVar, Dict, List, Tuple
 
 import reflex as rx
 
 from TrifleSklad.dao_legacy import (
     OwnerDAO,
-    ProductCatalogDAO,
     ProductCategoryDAO,
-    StorageDAO,
 )
-from TrifleSklad.declared import StorageType, movements_status_list
+from TrifleSklad.declared import movements_status_list
+from TrifleSklad.services.lookup_service import (
+    DEFAULT_LOOKUP_LIMIT,
+    LookupOption,
+    LookupService,
+)
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.utils.clock import now_local
 
@@ -83,22 +85,23 @@ class MovementListFilterMixin(rx.State, mixin=True):
     filter_incoming_owner: str = ALL
     filter_destination_owner: str = ALL
 
-    # Фільтр за позиціями каталогу, що входять до руху (мультивибір зі списком +
-    # пошуком). Спільний для всіх типів руху; застосовується по «Застосувати».
+    # Фільтр за позиціями каталогу, що входять до руху (мультивибір із серверною
+    # порційною видачею + пошуком). Спільний для всіх типів руху.
     selected_catalog_ids: List[int] = []
+    catalog_filter_open: bool = False
     catalog_filter_search: str = ""
     # Звуження списку в поповері за категорією (лише навігація, не впливає на
     # результат списку руху). ALL — усі категорії.
     catalog_filter_category: str = ALL
+    catalog_filter_pinned: List[LookupOption] = []
+    catalog_filter_items: List[LookupOption] = []
+    catalog_filter_offset: int = 0
+    catalog_filter_has_more: bool = False
+    catalog_filter_loading: bool = False
 
-    # Опції селектів фільтра. list_storages — усі сховища; list_warehouses — лише
-    # склади; list_sites — площадки/відділи (вибір залежить від контексту секції).
-    list_storages: List[Tuple[str, str]] = []
-    list_warehouses: List[Tuple[str, str]] = []
-    list_sites: List[Tuple[str, str]] = []
+    # Опції селектів фільтра (власники та категорії — малі довідники;
+    # великі склади/клієнти/постачальники/працівники переведені на LookupMixin).
     list_owners: List[Tuple[str, str]] = []
-    # Усі позиції каталогу для мультивибору: (id, назва, одиниця, id-категорії).
-    list_catalog: List[Tuple[str, str, str, str]] = []
     # Категорії для звуження поповера: (назва, id-рядок).
     list_categories: List[Tuple[str, str]] = []
 
@@ -142,27 +145,55 @@ class MovementListFilterMixin(rx.State, mixin=True):
         return len(self.selected_catalog_ids)
 
     @rx.var
-    def catalog_options_for_filter(self) -> List[Tuple[str, str, bool]]:
-        # (id-рядок, «назва (одиниця)», чи обраний). Пошук — підрядок у назві,
-        # плюс звуження за категорією; обрані спливають наверх, далі — за алфавітом.
-        query = self.catalog_filter_search.lower()
-        category = self.catalog_filter_category
-        allowed_categories: Optional[set[str]] = None
-        if category != ALL and category.isdigit():
-            allowed_categories = {
-                str(cid) for cid in ProductCategoryDAO.get_self_and_children_ids(int(category))
-            }
-        selected = set(self.selected_catalog_ids)
-        rows: List[Tuple[str, str, bool]] = []
-        for id_str, title, unit, category_id in self.list_catalog:
-            if query and query not in title.lower():
-                continue
-            if allowed_categories is not None and category_id not in allowed_categories:
-                continue
-            label = f"{title} ({unit})" if unit else title
-            rows.append((id_str, label, int(id_str) in selected))
-        rows.sort(key=lambda row: (not row[2], row[1].lower()))
-        return rows
+    def catalog_filter_empty(self) -> bool:
+        return (
+            not self.catalog_filter_loading
+            and len(self.catalog_filter_pinned) == 0
+            and len(self.catalog_filter_items) == 0
+        )
+
+    def _reload_catalog_filter_pinned(self) -> None:
+        if not self.selected_catalog_ids:
+            self.catalog_filter_pinned = []
+            return
+        with rx.session() as session:
+            self.catalog_filter_pinned = LookupService.resolve_labels(
+                session, "product_catalog", self.selected_catalog_ids
+            )
+
+    def _reload_catalog_filter_page(self, reset: bool) -> None:
+        if reset:
+            self.catalog_filter_offset = 0
+            self.catalog_filter_items = []
+        cat_filter = (
+            self.catalog_filter_category
+            if self.catalog_filter_category != ALL
+            else None
+        )
+        filters = {
+            "category_id": cat_filter,
+            "exclude_ids": list(self.selected_catalog_ids),
+        }
+        self.catalog_filter_loading = True
+        with rx.session() as session:
+            page = LookupService.search_page(
+                session,
+                "product_catalog",
+                query=self.catalog_filter_search,
+                offset=self.catalog_filter_offset,
+                limit=DEFAULT_LOOKUP_LIMIT,
+                filters=filters,
+            )
+        if reset:
+            self.catalog_filter_items = page.items
+        else:
+            existing = {opt.id for opt in self.catalog_filter_items}
+            self.catalog_filter_items = list(self.catalog_filter_items) + [
+                opt for opt in page.items if opt.id not in existing
+            ]
+        self.catalog_filter_offset += len(page.items)
+        self.catalog_filter_has_more = page.has_more
+        self.catalog_filter_loading = False
     # ======================
 
     # Backend only
@@ -175,32 +206,13 @@ class MovementListFilterMixin(rx.State, mixin=True):
         return self.filter_date_to if self.filter_date_enabled else ""
 
     def _load_filter_options(self) -> None:
-        storages = StorageDAO.get_all()
-        self.list_storages = [(s.title, str(s.id)) for s in storages]
-        self.list_warehouses = [
-            (s.title, str(s.id)) for s in storages if s.type == StorageType.WAREHOUSE
-        ]
-        self.list_sites = [
-            (s.title, str(s.id))
-            for s in storages
-            if s.type in (StorageType.TECHNICAL_SITE, StorageType.DEPARTMENT)
-        ]
         self.list_owners = [(o.title, str(o.id)) for o in OwnerDAO.get_all()]
-        self.list_catalog = [
-            (
-                str(p.id),
-                p.title,
-                p.unit,
-                str(p.id_category) if p.id_category is not None else "",
-            )
-            for p in ProductCatalogDAO.get_all()
-        ]
         self.list_categories = [
             (label, cid) for cid, label in ProductCategoryDAO.get_hierarchy_options()
         ]
 
     def _load_section_filter_options(self) -> None:
-        """Опції секційних фільтрів (переозначає підклас, напр. list_suppliers)."""
+        """Опції секційних фільтрів (переозначає підклас)."""
 
     def _reset_section_filter_values(self) -> None:
         """Скидання значень секційних фільтрів до дефолтів (переозначає підклас)."""
@@ -217,8 +229,14 @@ class MovementListFilterMixin(rx.State, mixin=True):
         self.filter_date_to = today
         self.selected_statuses = []
         self.selected_catalog_ids = []
+        self.catalog_filter_open = False
         self.catalog_filter_search = ""
         self.catalog_filter_category = ALL
+        self.catalog_filter_pinned = []
+        self.catalog_filter_items = []
+        self.catalog_filter_offset = 0
+        self.catalog_filter_has_more = False
+        self.catalog_filter_loading = False
         self.filter_incoming_storage = ALL
         self.filter_destination_storage = ALL
         self.filter_incoming_owner = ALL
@@ -301,14 +319,32 @@ class MovementListFilterMixin(rx.State, mixin=True):
         return self._apply_filters()
 
     @rx.event
+    def set_catalog_filter_open(self, is_open: bool):
+        self.catalog_filter_open = is_open
+        if is_open:
+            self.catalog_filter_search = ""
+            self._reload_catalog_filter_pinned()
+            self._reload_catalog_filter_page(reset=True)
+        else:
+            self.catalog_filter_search = ""
+
+    @rx.event
     def set_catalog_search(self, value: str):
         # Звужує лише перелік у поповері; список руху не перезавантажує.
         self.catalog_filter_search = value
+        self._reload_catalog_filter_page(reset=True)
 
     @rx.event
     def set_catalog_category(self, value: str):
         # Звужує лише перелік у поповері; список руху не перезавантажує.
         self.catalog_filter_category = value
+        self._reload_catalog_filter_page(reset=True)
+
+    @rx.event
+    def load_more_catalog_filter(self):
+        if self.catalog_filter_loading or not self.catalog_filter_has_more:
+            return
+        self._reload_catalog_filter_page(reset=False)
 
     @rx.event
     def toggle_catalog(self, id_str: str):
@@ -319,6 +355,9 @@ class MovementListFilterMixin(rx.State, mixin=True):
             self.selected_catalog_ids = [x for x in self.selected_catalog_ids if x != cid]
         else:
             self.selected_catalog_ids = self.selected_catalog_ids + [cid]
+        if self.catalog_filter_open:
+            self._reload_catalog_filter_pinned()
+            self._reload_catalog_filter_page(reset=True)
         return self._apply_filters()
 
     @rx.event

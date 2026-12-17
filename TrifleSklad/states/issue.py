@@ -36,6 +36,7 @@ from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
+from TrifleSklad.states.lookup_mixin import LookupMixin
 from TrifleSklad.states.movement_cancel_mixin import CancelWithReasonMixin
 from TrifleSklad.states.movement_edit_mixin import FullEditMixin
 from TrifleSklad.states.request import (
@@ -49,24 +50,52 @@ from TrifleSklad.states.request import (
 from TrifleSklad.utils.clock import now_local
 
 
-class ListIssueState(MovementListFilterMixin, AppState):
+class ListIssueState(MovementListFilterMixin, LookupMixin, AppState):
     items: List[Issue] = []
     in_progress: bool = True
 
     filter_recipient: str = ALL
     filter_site: str = ALL
-    list_recipients: List[Tuple[str, str]] = []
-    list_sites: List[Tuple[str, str]] = []
 
     def _load_section_filter_options(self):
-        self.list_recipients = [(w.fio, str(w.id)) for w in WorkerDAO.get_all()]
-        sites = StorageDAO.get_all_by_type(StorageType.TECHNICAL_SITE) + \
-            StorageDAO.get_all_by_type(StorageType.DEPARTMENT)
-        self.list_sites = [(s.title, str(s.id)) for s in sites]
+        self.lookup_init_slot(
+            "filter_incoming_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.filter_incoming_storage,
+            allow_all=True,
+        )
+        self.lookup_init_slot(
+            "filter_recipient",
+            "worker",
+            selected_id=self.filter_recipient,
+            allow_all=True,
+        )
+        self.lookup_init_slot(
+            "filter_site",
+            "storage",
+            filters={"type_in": [StorageType.TECHNICAL_SITE, StorageType.DEPARTMENT]},
+            selected_id=self.filter_site,
+            allow_all=True,
+        )
 
     def _reset_section_filter_values(self):
         self.filter_recipient = ALL
         self.filter_site = ALL
+        self.lookup_set_value("filter_incoming_storage", ALL)
+        self.lookup_set_value("filter_recipient", ALL)
+        self.lookup_set_value("filter_site", ALL)
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "filter_incoming_storage":
+            self.filter_incoming_storage = item_id
+            return self._apply_filters()
+        if slot == "filter_recipient":
+            self.filter_recipient = item_id
+            return self._apply_filters()
+        if slot == "filter_site":
+            self.filter_site = item_id
+            return self._apply_filters()
 
     def _reload(self):
         self._all_pages, self.items = IssueDAO.get_paginated(
@@ -240,7 +269,7 @@ class ViewIssueState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
         yield rx.redirect(f"{routes.MOVEMENT_ISSUES_VIEW_ID}{self.item.id}")
 
 
-class AddIssueState(LookupCreatorsMixin, AppState):
+class AddIssueState(LookupCreatorsMixin, LookupMixin, AppState):
     item: Issue = Issue(
         id_recipient=-1,
         movement=Movement(
@@ -257,12 +286,7 @@ class AddIssueState(LookupCreatorsMixin, AppState):
         ),
     )
 
-    list_incoming_storages: List[Tuple[str, str]] = []
-    list_destination_storages: List[Tuple[str, str]] = []
     list_owners: List[Tuple[str, str]] = []
-    list_workers: List[Tuple[str, str]] = []
-
-    search_name_destination_storage: str = ""
 
     is_open_product_dialog: bool = False
 
@@ -274,28 +298,27 @@ class AddIssueState(LookupCreatorsMixin, AppState):
     request_positions_data: List[Tuple[int, str, str, str, bool, List[UnitDetailRow]]] = []
     expanded_request_positions: Dict[int, bool] = {}
 
-    def _load_incoming_storages(self):
-        self.list_incoming_storages = [
-            (item.title, str(item.id))
-            for item in StorageDAO.get_all_by_type(StorageType.WAREHOUSE)
-        ]
-
-    def _load_destination_storages(self):
-        destinations = StorageDAO.get_all_by_type(
-            StorageType.TECHNICAL_SITE
-        ) + StorageDAO.get_all_by_type(StorageType.DEPARTMENT)
-        self.list_destination_storages = [
-            (item.title, str(item.id))
-            for item in destinations
-            if self.search_name_destination_storage == ""
-            or self.search_name_destination_storage.lower() in item.title.lower()
-        ]
-
     def _load_owners(self):
         self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
 
-    def _load_workers(self):
-        self.list_workers = [(item.fio, str(item.id)) for item in WorkerDAO.get_all()]
+    def _init_lookup_slots(self):
+        self.lookup_init_slot(
+            "incoming_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.item.movement.id_incoming_storage,
+        )
+        self.lookup_init_slot(
+            "destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.TECHNICAL_SITE, StorageType.DEPARTMENT]},
+            selected_id=self.item.movement.id_destination_storage,
+        )
+        self.lookup_init_slot(
+            "recipient",
+            "worker",
+            selected_id=self.item.id_recipient,
+        )
 
     def _load_requests(self):
         self.list_requests = [
@@ -334,13 +357,8 @@ class AddIssueState(LookupCreatorsMixin, AppState):
         self.request_positions = []
         self.request_positions_data = []
         self.expanded_request_positions = {}
-        self.request_positions_data = []
-        self.expanded_request_positions = {}
 
-        self._load_incoming_storages()
-        self._load_destination_storages()
         self._load_owners()
-        self._load_workers()
         self._load_requests()
 
         self._products_selector_state = await self.get_state(ProductsMovementListState)
@@ -360,6 +378,8 @@ class AddIssueState(LookupCreatorsMixin, AppState):
         default_worker = WorkerDAO.get_default_id()
         if default_worker is not None:
             self.item.id_recipient = default_worker
+
+        self._init_lookup_slots()
 
     @rx.var
     def has_requests(self) -> bool:
@@ -405,8 +425,10 @@ class AddIssueState(LookupCreatorsMixin, AppState):
             return
         if request.id_responsible is not None:
             self.item.id_recipient = request.id_responsible
+            self.lookup_set_value("recipient", request.id_responsible)
         if request.id_destination_storage is not None:
             self.item.movement.id_destination_storage = request.id_destination_storage
+            self.lookup_set_value("destination_storage", request.id_destination_storage)
         self.request_positions = [
             (
                 pc.product.title,
@@ -440,6 +462,7 @@ class AddIssueState(LookupCreatorsMixin, AppState):
         )
         if storage_id is not None:
             self.item.movement.id_incoming_storage = storage_id
+            self.lookup_set_value("incoming_storage", storage_id)
         if owner_id is not None:
             self.item.movement.id_incoming_owner = owner_id
             self.item.movement.id_destination_owner = owner_id
@@ -468,24 +491,24 @@ class AddIssueState(LookupCreatorsMixin, AppState):
     def status(self) -> str:
         return movements_status_list[self.item.movement.status]
 
-    @rx.event
-    def on_change_search_name_destination_storage(self, value: str):
-        self.search_name_destination_storage = value
-        self._load_destination_storages()
-
-    @rx.event
-    def on_click_search_name_destination_storage(self):
-        self._load_destination_storages()
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "incoming_storage":
+            self.on_change_id_incoming_storage(item_id)
+        elif slot == "destination_storage":
+            self.on_change_id_destination_storage(item_id)
+        elif slot == "recipient":
+            self.on_change_id_recipient(item_id)
 
     @rx.event
     def on_change_id_incoming_storage(self, value: str):
-        self.item.movement.id_incoming_storage = int(value)
-        self._products_selector_state.filter_by_storage = (
-            int(self.item.movement.id_incoming_storage)
-            if self.item.movement.id_incoming_storage != ""
-            else -1
-        )
-        self._products_selector_state.items = []
+        self.item.movement.id_incoming_storage = int(value) if value.lstrip("-").isdigit() else -1
+        if self._products_selector_state is not None:
+            self._products_selector_state.filter_by_storage = (
+                int(self.item.movement.id_incoming_storage)
+                if self.item.movement.id_incoming_storage != ""
+                else -1
+            )
+            self._products_selector_state.items = []
 
     @rx.event
     def on_change_id_incoming_owner(self, value: str):
@@ -500,11 +523,11 @@ class AddIssueState(LookupCreatorsMixin, AppState):
 
     @rx.event
     def on_change_id_destination_storage(self, value: str):
-        self.item.movement.id_destination_storage = int(value)
+        self.item.movement.id_destination_storage = int(value) if value.lstrip("-").isdigit() else -1
 
     @rx.event
     def on_change_id_recipient(self, value: str):
-        self.item.id_recipient = int(value)
+        self.item.id_recipient = int(value) if value.lstrip("-").isdigit() else -1
 
     @rx.event
     def on_change_status(self, value: str):
@@ -546,14 +569,14 @@ class AddIssueState(LookupCreatorsMixin, AppState):
 
     def _after_create_storage(self, new_id: int):
         if self.st_slot == "incoming":
-            self._load_incoming_storages()
             self.item.movement.id_incoming_storage = new_id
+            self.lookup_set_value("incoming_storage", new_id)
             if self._products_selector_state is not None:
                 self._products_selector_state.filter_by_storage = new_id
                 self._products_selector_state.items = []
         else:
-            self._load_destination_storages()
             self.item.movement.id_destination_storage = new_id
+            self.lookup_set_value("destination_storage", new_id)
 
     def _after_create_owner(self, new_id: int):
         self._load_owners()
@@ -564,8 +587,8 @@ class AddIssueState(LookupCreatorsMixin, AppState):
             self._products_selector_state.items = []
 
     def _after_create_worker(self, new_id: int):
-        self._load_workers()
         self.item.id_recipient = new_id
+        self.lookup_set_value("recipient", new_id)
 
     async def _reset_for_continue(self):
         m = self.item.movement
@@ -598,11 +621,9 @@ class AddIssueState(LookupCreatorsMixin, AppState):
         self.request_positions_data = []
         self.expanded_request_positions = {}
 
-        self._load_incoming_storages()
-        self._load_destination_storages()
         self._load_owners()
-        self._load_workers()
         self._load_requests()
+        self._init_lookup_slots()
 
         await self._products_selector_state.on_load()
         self._products_selector_state.set_view_mode(False)
@@ -699,7 +720,7 @@ class AddIssueState(LookupCreatorsMixin, AppState):
         yield rx.toast.error(text)
 
 
-class EditIssueState(FullEditMixin, AppState):
+class EditIssueState(FullEditMixin, LookupMixin, AppState):
     MOVEMENT_TYPE = MovementsType.ISSUE
 
     item: Optional[Issue] = None
@@ -707,39 +728,14 @@ class EditIssueState(FullEditMixin, AppState):
     # id заявки, за якою сформовано рух (інформаційно — заявку не чіпаємо).
     source_request_id: str = ""
 
-    list_incoming_storages: List[Tuple[str, str]] = []
-    list_destination_storages: List[Tuple[str, str]] = []
     list_owners: List[Tuple[str, str]] = []
-    list_workers: List[Tuple[str, str]] = []
-
-    search_name_destination_storage: str = ""
 
     is_open_product_dialog: bool = False
 
     _products_selector_state: Optional[ProductsMovementListState] = None
 
-    def _load_incoming_storages(self):
-        self.list_incoming_storages = [
-            (item.title, str(item.id))
-            for item in StorageDAO.get_all_by_type(StorageType.WAREHOUSE)
-        ]
-
-    def _load_destination_storages(self):
-        destinations = StorageDAO.get_all_by_type(
-            StorageType.TECHNICAL_SITE
-        ) + StorageDAO.get_all_by_type(StorageType.DEPARTMENT)
-        self.list_destination_storages = [
-            (item.title, str(item.id))
-            for item in destinations
-            if self.search_name_destination_storage == ""
-            or self.search_name_destination_storage.lower() in item.title.lower()
-        ]
-
     def _load_owners(self):
         self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
-
-    def _load_workers(self):
-        self.list_workers = [(item.fio, str(item.id)) for item in WorkerDAO.get_all()]
 
     @rx.event
     async def on_load(self, id: str = ""):
@@ -751,10 +747,7 @@ class EditIssueState(FullEditMixin, AppState):
 
         self.in_process = True
         self.is_open_product_dialog = False
-        self._load_incoming_storages()
-        self._load_destination_storages()
         self._load_owners()
-        self._load_workers()
 
         self.item = IssueDAO.get_by_id_with_all_relationship(int(id))
         if self.item is None:
@@ -764,6 +757,23 @@ class EditIssueState(FullEditMixin, AppState):
             return
 
         self._load_editability(self.item.id)
+        self.lookup_init_slot(
+            "incoming_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.item.movement.id_incoming_storage,
+        )
+        self.lookup_init_slot(
+            "destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.TECHNICAL_SITE, StorageType.DEPARTMENT]},
+            selected_id=self.item.movement.id_destination_storage,
+        )
+        self.lookup_init_slot(
+            "recipient",
+            "worker",
+            selected_id=self.item.id_recipient,
+        )
         request_id = RequestDAO.get_id_by_movement(self.item.id)
         self.source_request_id = str(request_id) if request_id is not None else ""
 
@@ -826,14 +836,13 @@ class EditIssueState(FullEditMixin, AppState):
             if index != MovementsStatus.CANCELED
         ]
 
-    @rx.event
-    def on_change_search_name_destination_storage(self, value: str):
-        self.search_name_destination_storage = value
-        self._load_destination_storages()
-
-    @rx.event
-    def on_click_search_name_destination_storage(self):
-        self._load_destination_storages()
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "incoming_storage":
+            return self.on_change_id_incoming_storage(item_id)
+        if slot == "destination_storage":
+            self.on_change_id_destination_storage(item_id)
+        elif slot == "recipient":
+            self.on_change_id_recipient(item_id)
 
     @rx.event
     def on_change_id_incoming_storage(self, value: str):

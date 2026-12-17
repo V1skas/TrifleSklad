@@ -17,7 +17,6 @@ from TrifleSklad.dao_legacy import (
     PaymentTypeDAO,
     PostingDAO,
     StorageDAO,
-    SupplierDAO,
 )
 from TrifleSklad.declared import (
     MovementsStatus,
@@ -40,6 +39,7 @@ from TrifleSklad.states.admission import (
 )
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
+from TrifleSklad.states.lookup_mixin import LookupMixin
 from TrifleSklad.states.movement_cancel_mixin import CancelWithReasonMixin
 from TrifleSklad.states.movement_edit_mixin import FullEditMixin
 from TrifleSklad.utils.clock import now_local
@@ -83,27 +83,10 @@ class _PostingLookupsMixin(rx.State, mixin=True):
     """Спільне завантаження довідників, обчислення ПДВ/разом та керування рядками
     для AddPostingState та EditPostingState."""
 
-    search_name_destination_storage: str = ""
-    list_suppliers: List[Tuple[str, str]] = []
-    list_storages: List[Tuple[str, str]] = []
     list_owners: List[Tuple[str, str]] = []
     list_payment_types: List[Tuple[str, str]] = []
     list_nds_rates: List[Tuple[str, str]] = []
     nds_rates_cache: List[Tuple[int, float]] = []
-
-    def _load_suppliers(self):
-        self.list_suppliers = [
-            (NONE_LABEL, NONE_VALUE),
-            *[(item.title, str(item.id)) for item in SupplierDAO.get_all()],
-        ]
-
-    def _load_storages(self):
-        term = self.search_name_destination_storage.lower()
-        self.list_storages = [
-            (item.title, str(item.id))
-            for item in StorageDAO.get_all()
-            if item.type == StorageType.WAREHOUSE and (term == "" or term in item.title.lower())
-        ]
 
     def _load_owners(self):
         self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
@@ -120,8 +103,6 @@ class _PostingLookupsMixin(rx.State, mixin=True):
         self.nds_rates_cache = [(item.id, item.rate) for item in rates]
 
     def _load_all_lookups(self):
-        self._load_suppliers()
-        self._load_storages()
         self._load_owners()
         self._load_payment_types()
         self._load_nds_rates()
@@ -149,21 +130,39 @@ class _PostingLookupsMixin(rx.State, mixin=True):
             self.item.movement.total_cost = self._nds_split()[2]
 
 
-class ListPostingState(MovementListFilterMixin, AppState):
+class ListPostingState(MovementListFilterMixin, LookupMixin, AppState):
     items: List[Posting] = []
     in_progress: bool = True
 
     filter_supplier: str = ALL
-    list_suppliers: List[Tuple[str, str]] = []
 
     def _load_section_filter_options(self):
-        self.list_suppliers = [
-            ("Поза постачанням (без постачальника)", NONE_VALUE),
-            *[(s.title, str(s.id)) for s in SupplierDAO.get_all()],
-        ]
+        self.lookup_init_slot(
+            "filter_supplier",
+            "supplier",
+            selected_id=self.filter_supplier,
+            allow_all=True,
+        )
+        self.lookup_init_slot(
+            "filter_destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.filter_destination_storage,
+            allow_all=True,
+        )
 
     def _reset_section_filter_values(self):
         self.filter_supplier = ALL
+        self.lookup_set_value("filter_supplier", ALL)
+        self.lookup_set_value("filter_destination_storage", ALL)
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "filter_supplier":
+            self.filter_supplier = item_id
+            return self._apply_filters()
+        if slot == "filter_destination_storage":
+            self.filter_destination_storage = item_id
+            return self._apply_filters()
 
     def _reload(self):
         self._all_pages, self.items = PostingDAO.get_paginated(
@@ -259,7 +258,7 @@ class ListPostingState(MovementListFilterMixin, AppState):
         return self._apply_filters()
 
 
-class AddPostingState(_PostingLookupsMixin, LookupCreatorsMixin, AppState):
+class AddPostingState(_PostingLookupsMixin, LookupCreatorsMixin, LookupMixin, AppState):
     class ProductCatalogDialogPages:
         EDIT = "edit"
         VIEW = "view"
@@ -272,6 +271,19 @@ class AddPostingState(_PostingLookupsMixin, LookupCreatorsMixin, AppState):
     product_catalog_dialog_page: str = ""
     is_product_dialog_view_mode: bool = False
 
+    def _init_lookup_slots(self):
+        self.lookup_init_slot(
+            "supplier",
+            "supplier",
+            selected_id=self.item.id_supplier or "",
+        )
+        self.lookup_init_slot(
+            "destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.item.movement.id_destination_storage,
+        )
+
     @rx.event
     def on_load(self):
         guard = self.access_guard(Action.POSTINGS_CREATE)
@@ -281,7 +293,6 @@ class AddPostingState(_PostingLookupsMixin, LookupCreatorsMixin, AppState):
 
         self.item = _empty_posting()
         self.current_product_catalog_index = -1
-        self.search_name_destination_storage = ""
         self.is_open_product_catalog_dialog = False
         self.product_catalog_dialog_page = self.ProductCatalogDialogPages.EMPTY
 
@@ -296,6 +307,7 @@ class AddPostingState(_PostingLookupsMixin, LookupCreatorsMixin, AppState):
         default_nds_rate = NDSRateDAO.get_default_id()
         if default_nds_rate is not None:
             self.item.id_nds_rate = default_nds_rate
+        self._init_lookup_slots()
 
     @rx.var
     def id_destination_storage(self) -> str:
@@ -373,10 +385,12 @@ class AddPostingState(_PostingLookupsMixin, LookupCreatorsMixin, AppState):
     def has_item_movement_products_catalog(self) -> bool:
         return len(self.item.movement.products_catalog) > 0
 
-    @rx.event
-    def on_change_search_name_destination_storage(self, value: str):
-        self.search_name_destination_storage = value
-        self._load_storages()
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "supplier":
+            self.item.id_supplier = _parse_optional_fk(item_id)
+        elif slot == "destination_storage":
+            if item_id.lstrip("-").isdigit():
+                self.item.movement.id_destination_storage = int(item_id)
 
     @rx.event
     def on_change_id_destination_storage(self, value: str):
@@ -490,8 +504,8 @@ class AddPostingState(_PostingLookupsMixin, LookupCreatorsMixin, AppState):
         self.is_open_product_catalog_dialog = False
 
     def _after_create_supplier(self, new_id: int):
-        self._load_suppliers()
         self.item.id_supplier = new_id
+        self.lookup_set_value("supplier", new_id)
 
     def _after_create_owner(self, new_id: int):
         self._load_owners()
@@ -507,8 +521,8 @@ class AddPostingState(_PostingLookupsMixin, LookupCreatorsMixin, AppState):
         self._recompute_total()
 
     def _after_create_storage(self, new_id: int):
-        self._load_storages()
         self.item.movement.id_destination_storage = new_id
+        self.lookup_set_value("destination_storage", new_id)
 
     async def _reset_for_continue(self):
         m = self.item.movement
@@ -545,6 +559,7 @@ class AddPostingState(_PostingLookupsMixin, LookupCreatorsMixin, AppState):
         self.is_open_product_catalog_dialog = False
         self.product_catalog_dialog_page = self.ProductCatalogDialogPages.EMPTY
         self._load_all_lookups()
+        self._init_lookup_slots()
         form_state = await self.get_state(MovementProductCatalogAddEditFormState)
         form_state.clear()
         self._recompute_total()
@@ -584,7 +599,7 @@ class AddPostingState(_PostingLookupsMixin, LookupCreatorsMixin, AppState):
         yield rx.redirect(f"{routes.MOVEMENT_POSTINGS_VIEW_ID}{new_id}", replace=True)
 
 
-class EditPostingState(_PostingLookupsMixin, FullEditMixin, AppState):
+class EditPostingState(_PostingLookupsMixin, FullEditMixin, LookupMixin, AppState):
     MOVEMENT_TYPE = MovementsType.POSTING
 
     class ProductCatalogDialogPages:
@@ -611,7 +626,6 @@ class EditPostingState(_PostingLookupsMixin, FullEditMixin, AppState):
             return
 
         self.in_process = True
-        self.search_name_destination_storage = ""
         self._load_all_lookups()
 
         self.item = PostingDAO.get_by_id_with_all_relationship(int(id))
@@ -620,6 +634,18 @@ class EditPostingState(_PostingLookupsMixin, FullEditMixin, AppState):
             yield rx.redirect(routes.MOVEMENT_POSTINGS)
             yield rx.toast.error("Запис не знайдено!")
             return
+
+        self.lookup_init_slot(
+            "supplier",
+            "supplier",
+            selected_id=self.item.id_supplier or "",
+        )
+        self.lookup_init_slot(
+            "destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.item.movement.id_destination_storage,
+        )
 
         if (
             self._keep_product_dialog_posting_id == int(id)
@@ -728,10 +754,11 @@ class EditPostingState(_PostingLookupsMixin, FullEditMixin, AppState):
     def has_item_movement_products_catalog(self) -> bool:
         return self.item is not None and len(self.item.movement.products_catalog) > 0
 
-    @rx.event
-    def on_change_search_name_destination_storage(self, value: str):
-        self.search_name_destination_storage = value
-        self._load_storages()
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "supplier":
+            self.on_change_id_supplier(item_id)
+        elif slot == "destination_storage":
+            self.on_change_id_destination_storage(item_id)
 
     @rx.event
     def on_change_id_destination_storage(self, value: str):

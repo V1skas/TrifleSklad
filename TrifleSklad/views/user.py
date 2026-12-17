@@ -139,16 +139,6 @@ def _actions_dialog(state) -> rx.Component:
     )
 
 
-def _worker_select(value, on_change, workers) -> rx.Component:
-    return rx.select.root(
-        rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-        rx.select.content(rx.foreach(workers, lambda w: rx.select.item(w[0], value=w[1])), width="100%"),
-        value=value,
-        on_change=on_change,
-        width="100%",
-    )
-
-
 def add_page_content() -> rx.Component:
     return rx.vstack(
         titled_section(
@@ -158,7 +148,12 @@ def add_page_content() -> rx.Component:
             rx.text("*Пароль:"),
             controls.input_field(value=AddUserState.password, on_change=AddUserState.set_password, width="100%"),
             rx.text("*Співробітник:"),
-            _worker_select(AddUserState.id_worker, AddUserState.set_id_worker, AddUserState.list_workers),
+            controls.async_select(
+                AddUserState,
+                "worker",
+                placeholder="Оберіть зі списку",
+                search_placeholder="Пошук за ПІБ...",
+            ),
         ),
         titled_section(
             "Права доступу",
@@ -230,7 +225,12 @@ def edit_page_content() -> rx.Component:
             rx.text("Пароль (залиште порожнім, щоб не змінювати):"),
             controls.input_field(value=EditUserState.password, on_change=EditUserState.set_password, width="100%"),
             rx.text("*Співробітник:"),
-            _worker_select(EditUserState.id_worker, EditUserState.set_id_worker, EditUserState.list_workers),
+            controls.async_select(
+                EditUserState,
+                "worker",
+                placeholder="Оберіть зі списку",
+                search_placeholder="Пошук за ПІБ...",
+            ),
         ),
         titled_section(
             "Права доступу",

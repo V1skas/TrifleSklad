@@ -1,38 +1,15 @@
 import reflex as rx
 
 from TrifleSklad import routes
-from TrifleSklad.movement.list_components import sortable_column_header
+from TrifleSklad.movement.list_components import (
+    filter_async_select,
+    filter_select,
+    sortable_column_header,
+)
 from TrifleSklad.states.stock_report import ALL, StockReportState
 from TrifleSklad.views.auth import require_login
 from TrifleSklad.views.templates.layouts import header_subpage, page_wrapper
 from TrifleSklad.views.templates import controls
-
-
-def _filter_select(label: str, value, options, on_change, search_value=None, on_search=None) -> rx.Component:
-    content = []
-    if on_search is not None:
-        content.append(
-            controls.input_field(
-                rx.input.slot(rx.icon("search")),
-                placeholder="Пошук",
-                value=search_value,
-                on_change=on_search,
-                width="100%",
-                margin_bottom="0.5em",
-            )
-        )
-    content.append(rx.select.item("Усі", value=ALL))
-    content.append(rx.foreach(options, lambda opt: rx.select.item(opt[1], value=opt[0])))
-    return controls.filter_group(
-        label,
-        rx.select.root(
-            rx.select.trigger(placeholder="Усі", width="100%"),
-            rx.select.content(*content, width="100%"),
-            value=value,
-            on_change=on_change,
-            width="100%",
-        ),
-    )
 
 
 def _filter_card() -> rx.Component:
@@ -50,33 +27,31 @@ def _filter_card() -> rx.Component:
                     ),
                     wide=True,
                 ),
-                _filter_select(
+                filter_select(
                     "Категорія",
                     StockReportState.filter_category_value,
                     StockReportState.list_categories,
                     StockReportState.on_change_category,
+                    value_first=True,
                 ),
-                _filter_select(
+                filter_async_select(
                     "Позиція каталогу",
-                    StockReportState.filter_catalog_value,
-                    StockReportState.filtered_list_catalog,
-                    StockReportState.on_change_catalog,
-                    search_value=StockReportState.search_catalog,
-                    on_search=StockReportState.on_change_search_catalog,
+                    StockReportState,
+                    "filter_catalog",
+                    search_placeholder="Пошук за назвою позиції...",
                 ),
-                _filter_select(
+                filter_async_select(
                     "Місце зберігання",
-                    StockReportState.filter_storage_value,
-                    StockReportState.filtered_list_storages,
-                    StockReportState.on_change_storage,
-                    search_value=StockReportState.search_storage,
-                    on_search=StockReportState.on_change_search_storage,
+                    StockReportState,
+                    "filter_storage",
+                    search_placeholder="Пошук за назвою або адресою...",
                 ),
-                _filter_select(
+                filter_select(
                     "Власник",
                     StockReportState.filter_owner_value,
                     StockReportState.list_owners,
                     StockReportState.on_change_owner,
+                    value_first=True,
                 ),
                 controls.filter_group(
                     "Бухгалтерський облік",

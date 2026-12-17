@@ -14,20 +14,55 @@ from TrifleSklad.declared import (
 )
 from TrifleSklad.models import Movement, Product
 from TrifleSklad.movement.inline_creators import LookupCreatorsMixin
-from TrifleSklad.movement.list_mixin import MovementListFilterMixin
+from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
+from TrifleSklad.states.lookup_mixin import LookupMixin
 from TrifleSklad.states.movement_cancel_mixin import CancelWithReasonMixin
 from TrifleSklad.states.movement_edit_mixin import FullEditMixin
 from TrifleSklad.utils.clock import now_local
 
 
-class ListReturnsState(MovementListFilterMixin, AppState):
+class ListReturnsState(MovementListFilterMixin, LookupMixin, AppState):
     items: List[Movement] = []
     in_progress: bool = True
+
+    def _load_section_filter_options(self):
+        self.lookup_init_slot(
+            "filter_incoming_storage",
+            "storage",
+            filters={
+                "type_in": [
+                    StorageType.TECHNICAL_SITE,
+                    StorageType.DEPARTMENT,
+                    StorageType.CLIENT,
+                ]
+            },
+            selected_id=self.filter_incoming_storage,
+            allow_all=True,
+        )
+        self.lookup_init_slot(
+            "filter_destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.filter_destination_storage,
+            allow_all=True,
+        )
+
+    def _reset_section_filter_values(self):
+        self.lookup_set_value("filter_incoming_storage", ALL)
+        self.lookup_set_value("filter_destination_storage", ALL)
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "filter_incoming_storage":
+            self.filter_incoming_storage = item_id
+            return self._apply_filters()
+        if slot == "filter_destination_storage":
+            self.filter_destination_storage = item_id
+            return self._apply_filters()
 
     def _reload(self):
         self._all_pages, self.items = MovementDAO.get_by_type_paginated(
@@ -160,7 +195,7 @@ class ViewReturnsState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
         yield rx.redirect(f"{routes.MOVEMENT_RETURNS_VIEW_ID}{self.item.id}")
 
 
-class AddReturnsState(LookupCreatorsMixin, AppState):
+class AddReturnsState(LookupCreatorsMixin, LookupMixin, AppState):
     current_date: str = ""
 
     id_incoming_storage: str = ""
@@ -168,22 +203,27 @@ class AddReturnsState(LookupCreatorsMixin, AppState):
     status: str = ""
     comment: str = ""
 
-    list_source_storages: List[Tuple[str, str]] = []
-    list_destination_storages: List[Tuple[str, str]] = []
-
     _products_movement_list_state: Optional[ProductsMovementListState] = None
 
-    def _load_storages(self):
-        sources = (
-            StorageDAO.get_all_by_type(StorageType.TECHNICAL_SITE)
-            + StorageDAO.get_all_by_type(StorageType.DEPARTMENT)
-            + StorageDAO.get_all_by_type(StorageType.CLIENT)
+    def _init_lookup_slots(self):
+        self.lookup_init_slot(
+            "incoming_storage",
+            "storage",
+            filters={
+                "type_in": [
+                    StorageType.TECHNICAL_SITE,
+                    StorageType.DEPARTMENT,
+                    StorageType.CLIENT,
+                ]
+            },
+            selected_id=self.id_incoming_storage,
         )
-        self.list_source_storages = [(s.title, str(s.id)) for s in sources]
-        self.list_destination_storages = [
-            (s.title, str(s.id))
-            for s in StorageDAO.get_all_by_type(StorageType.WAREHOUSE)
-        ]
+        self.lookup_init_slot(
+            "destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.id_destination_storage,
+        )
 
     def _status_index(self) -> int:
         for index, status_text in enumerate(movements_status_list):
@@ -216,8 +256,6 @@ class AddReturnsState(LookupCreatorsMixin, AppState):
         self.status = ""
         self.comment = ""
 
-        self._load_storages()
-
         self._products_movement_list_state = await self.get_state(ProductsMovementListState)
         self._products_movement_list_state.items = []
         await self._products_movement_list_state.on_load()
@@ -228,6 +266,13 @@ class AddReturnsState(LookupCreatorsMixin, AppState):
         default_storage = StorageDAO.get_default_id(StorageType.WAREHOUSE)
         if default_storage is not None:
             self.id_destination_storage = str(default_storage)
+        self._init_lookup_slots()
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "incoming_storage":
+            self.on_change_id_incoming_storage(item_id)
+        elif slot == "destination_storage":
+            self.on_change_id_destination_storage(item_id)
 
     @rx.event
     def on_change_id_incoming_storage(self, value: str):
@@ -253,14 +298,15 @@ class AddReturnsState(LookupCreatorsMixin, AppState):
         self.comment = value
 
     def _after_create_storage(self, new_id: int):
-        self._load_storages()
         if self.st_slot == "incoming":
             self.id_incoming_storage = str(new_id)
+            self.lookup_set_value("incoming_storage", new_id)
             if self._products_movement_list_state is not None:
                 self._products_movement_list_state.filter_by_storage = new_id
                 self._products_movement_list_state.items = []
         else:
             self.id_destination_storage = str(new_id)
+            self.lookup_set_value("destination_storage", new_id)
 
     async def _reset_for_continue(self):
         keep = dict(
@@ -276,7 +322,7 @@ class AddReturnsState(LookupCreatorsMixin, AppState):
         self.id_destination_storage = keep["id_destination_storage"]
         self.status = keep["status"]
 
-        self._load_storages()
+        self._init_lookup_slots()
 
         self._products_movement_list_state.items = []
         await self._products_movement_list_state.on_load()
@@ -349,7 +395,7 @@ class AddReturnsState(LookupCreatorsMixin, AppState):
         yield rx.toast.error(text)
 
 
-class EditReturnsState(FullEditMixin, AppState):
+class EditReturnsState(FullEditMixin, LookupMixin, AppState):
     MOVEMENT_TYPE = MovementsType.RETURN
 
     item: Optional[Movement] = None
@@ -359,21 +405,7 @@ class EditReturnsState(FullEditMixin, AppState):
     id_incoming_storage: str = ""
     id_destination_storage: str = ""
 
-    list_source_storages: List[Tuple[str, str]] = []
-    list_destination_storages: List[Tuple[str, str]] = []
-
     _products_movement_list_state: Optional[ProductsMovementListState] = None
-
-    def _load_storages(self):
-        sources = (
-            StorageDAO.get_all_by_type(StorageType.TECHNICAL_SITE)
-            + StorageDAO.get_all_by_type(StorageType.DEPARTMENT)
-            + StorageDAO.get_all_by_type(StorageType.CLIENT)
-        )
-        self.list_source_storages = [(s.title, str(s.id)) for s in sources]
-        self.list_destination_storages = [
-            (s.title, str(s.id)) for s in StorageDAO.get_all_by_type(StorageType.WAREHOUSE)
-        ]
 
     def _status_index(self) -> int:
         for index, status_text in enumerate(movements_status_list):
@@ -412,7 +444,24 @@ class EditReturnsState(FullEditMixin, AppState):
         self.id_incoming_storage = str(self.item.id_incoming_storage)
         self.id_destination_storage = str(self.item.id_destination_storage)
 
-        self._load_storages()
+        self.lookup_init_slot(
+            "incoming_storage",
+            "storage",
+            filters={
+                "type_in": [
+                    StorageType.TECHNICAL_SITE,
+                    StorageType.DEPARTMENT,
+                    StorageType.CLIENT,
+                ]
+            },
+            selected_id=self.id_incoming_storage,
+        )
+        self.lookup_init_slot(
+            "destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.id_destination_storage,
+        )
         self._load_editability(self.item.id)
 
         self._products_movement_list_state = await self.get_state(ProductsMovementListState)
@@ -431,6 +480,12 @@ class EditReturnsState(FullEditMixin, AppState):
                 all_products.append(product)
         self._products_movement_list_state.prefill_for_edit(all_products)
         self.in_process = False
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "incoming_storage":
+            return self.on_change_id_incoming_storage(item_id)
+        if slot == "destination_storage":
+            self.on_change_id_destination_storage(item_id)
 
     @rx.event
     def on_change_id_incoming_storage(self, value: str):

@@ -379,18 +379,13 @@ def _product_drawer() -> rx.Component:
             placeholder="Пошук за SN, об'єктом…",
             width="100%",
         ),
-        rx.select.root(
-            rx.select.trigger(placeholder="Усі об'єкти", width="100%"),
-            rx.select.content(
-                rx.select.item("Усі об'єкти", value=ALL),
-                rx.foreach(
-                    ListProductsState.drawer_storage_options,
-                    lambda opt: rx.select.item(opt[0], value=opt[1]),
-                ),
-                width="100%",
-            ),
-            value=ListProductsState.drawer_units_storage_id,
-            on_change=ListProductsState.set_drawer_units_storage_id,
+        controls.async_select(
+            ListProductsState,
+            "drawer_units_storage",
+            placeholder="Усі об'єкти",
+            search_placeholder="Пошук за назвою або адресою...",
+            all_label="Усі об'єкти",
+            clearable=True,
         ),
         rx.cond(
             ListProductsState.drawer_units.length() > 0,
@@ -1012,18 +1007,17 @@ def view_page_content() -> rx.Component:
                 flex="1",
                 min_width="14rem",
             ),
-            rx.select.root(
-                rx.select.trigger(placeholder="Усі об'єкти", width="16rem"),
-                rx.select.content(
-                    rx.select.item("Усі об'єкти", value=ALL),
-                    rx.foreach(
-                        ViewProductsState.storage_options,
-                        lambda opt: rx.select.item(opt[0], value=opt[1]),
-                    ),
-                    width="100%",
+            rx.box(
+                controls.async_select(
+                    ViewProductsState,
+                    "units_storage",
+                    placeholder="Усі об'єкти",
+                    search_placeholder="Пошук за назвою або адресою...",
+                    all_label="Усі об'єкти",
+                    clearable=True,
                 ),
-                value=ViewProductsState.units_storage_id,
-                on_change=ViewProductsState.set_units_storage_id,
+                width="16rem",
+                flex_shrink="0",
             ),
             direction=rx.breakpoints(initial="column", sm="row"),
             spacing="3",

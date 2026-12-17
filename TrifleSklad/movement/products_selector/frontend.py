@@ -269,19 +269,12 @@ def filters_panel() -> rx.Component:
             size="2",
         ),
         rx.text("Позиція каталогу:", size="2"),
-        rx.select.root(
-            rx.select.trigger(placeholder="Оберіть позицію", width="100%"),
-            rx.select.content(
-                rx.select.item("Усі позиції", value=ALL),
-                rx.foreach(
-                    ProductsSelectorState.catalog_options,
-                    lambda o: rx.select.item(o[0], value=o[1]),
-                ),
-            ),
-            value=ProductsSelectorState.filter_catalog,
-            on_change=ProductsSelectorState.change_filter_catalog,
-            width="100%",
-            size="2",
+        controls.async_select(
+            ProductsSelectorState,
+            "filter_catalog",
+            placeholder="Усі позиції",
+            all_label="Усі позиції",
+            clearable=True,
         ),
         rx.cond(
             ProductsSelectorState.catalog_chosen,

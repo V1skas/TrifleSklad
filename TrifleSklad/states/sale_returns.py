@@ -20,19 +20,37 @@ from TrifleSklad.declared import (
     movements_type_list,
 )
 from TrifleSklad.models import Movement, Product, SaleReturn
-from TrifleSklad.movement.list_mixin import MovementListFilterMixin
+from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
+from TrifleSklad.states.lookup_mixin import LookupMixin
 from TrifleSklad.states.movement_cancel_mixin import CancelWithReasonMixin
 from TrifleSklad.states.movement_edit_mixin import FullEditMixin
 from TrifleSklad.utils.clock import now_local
 
 
-class ListSaleReturnsState(MovementListFilterMixin, AppState):
+class ListSaleReturnsState(MovementListFilterMixin, LookupMixin, AppState):
     items: List[SaleReturn] = []
     in_progress: bool = True
+
+    def _load_section_filter_options(self):
+        self.lookup_init_slot(
+            "filter_destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.filter_destination_storage,
+            allow_all=True,
+        )
+
+    def _reset_section_filter_values(self):
+        self.lookup_set_value("filter_destination_storage", ALL)
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "filter_destination_storage":
+            self.filter_destination_storage = item_id
+            return self._apply_filters()
 
     def _reload(self):
         self._all_pages, self.items = SaleReturnDAO.get_paginated(
@@ -232,7 +250,7 @@ class ViewSaleReturnsState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
         yield rx.redirect(f"{routes.MOVEMENT_SALE_RETURNS_VIEW_ID}{self.item.id}")
 
 
-class AddSaleReturnsState(AppState):
+class AddSaleReturnsState(LookupMixin, AppState):
     current_date: str = ""
 
     id_destination_storage: str = ""
@@ -242,8 +260,6 @@ class AddSaleReturnsState(AppState):
     selected_sale_id: str = ""
     sale_locked: bool = False
     sale_label: str = ""
-    list_sales: List[Tuple[str, str]] = []
-    list_warehouses: List[Tuple[str, str]] = []
 
     units: List[Product] = []
     selected_units: Dict[int, bool] = {}
@@ -251,17 +267,19 @@ class AddSaleReturnsState(AppState):
     expanded_catalogs: Dict[int, bool] = {}
     excluded: Dict[int, bool] = {}
 
-    def _load_warehouses(self):
-        self.list_warehouses = [
-            (s.title, str(s.id))
-            for s in StorageDAO.get_all_by_type(StorageType.WAREHOUSE)
-        ]
-
-    def _load_sales(self):
-        self.list_sales = [
-            (f"№{s.id} від {s.movement.date}", str(s.id))
-            for s in SaleReturnDAO.get_returnable_sales()
-        ]
+    def _init_lookup_slots(self):
+        self.lookup_init_slot(
+            "sale",
+            "sale",
+            filters={"only_returnable": True},
+            selected_id=self.selected_sale_id,
+        )
+        self.lookup_init_slot(
+            "destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.id_destination_storage,
+        )
 
     def _load_units(self, sale_id: int):
         self.units = SaleReturnDAO.get_sale_units(sale_id)
@@ -392,6 +410,7 @@ class AddSaleReturnsState(AppState):
         self.sale_label = f"№{sale.id} від {sale.movement.date}"
         if sale.movement.id_incoming_storage is not None:
             self.id_destination_storage = str(sale.movement.id_incoming_storage)
+            self.lookup_set_value("destination_storage", sale.movement.id_incoming_storage)
         self._load_units(sale_id)
 
     @rx.event
@@ -414,11 +433,16 @@ class AddSaleReturnsState(AppState):
         self.expanded_catalogs = {}
         self.excluded = {}
 
-        self._load_warehouses()
-        self._load_sales()
+        self._init_lookup_slots()
 
         if id != "" and id.lstrip("-").isdigit() and int(id) > 0:
             self._bind_sale(int(id))
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "sale":
+            return self.on_change_sale(item_id)
+        if slot == "destination_storage":
+            self.on_change_id_destination_storage(item_id)
 
     @rx.event
     def on_change_sale(self, value: str):
@@ -437,6 +461,7 @@ class AddSaleReturnsState(AppState):
             return
         if sale.movement.id_incoming_storage is not None:
             self.id_destination_storage = str(sale.movement.id_incoming_storage)
+            self.lookup_set_value("destination_storage", sale.movement.id_incoming_storage)
         self._load_units(int(value))
 
     @rx.event
@@ -533,7 +558,7 @@ class AddSaleReturnsState(AppState):
         yield rx.toast.error(text)
 
 
-class EditSaleReturnsState(FullEditMixin, AppState):
+class EditSaleReturnsState(FullEditMixin, LookupMixin, AppState):
     MOVEMENT_TYPE = MovementsType.SALE_RETURN
 
     item: Optional[SaleReturn] = None
@@ -542,8 +567,6 @@ class EditSaleReturnsState(FullEditMixin, AppState):
 
     id_destination_storage: str = ""
     selected_sale_id: str = ""
-    list_sales: List[Tuple[str, str]] = []
-    list_warehouses: List[Tuple[str, str]] = []
 
     # Повернення продажу не використовує спільний віджет вибору одиниць: ТМЦ
     # уже продано (is_deleted=True), тож перелік будується з одиниць вихідного
@@ -553,21 +576,6 @@ class EditSaleReturnsState(FullEditMixin, AppState):
     compensations: Dict[int, str] = {}
     expanded_catalogs: Dict[int, bool] = {}
     excluded: Dict[int, bool] = {}
-
-    def _load_warehouses(self):
-        self.list_warehouses = [
-            (s.title, str(s.id)) for s in StorageDAO.get_all_by_type(StorageType.WAREHOUSE)
-        ]
-
-    def _load_sales(self):
-        sales = {str(s.id): f"№{s.id} від {s.movement.date}" for s in SaleReturnDAO.get_returnable_sales()}
-        # Вихідний продаж цього повернення міг «зникнути» зі списку доступних
-        # (усі його одиниці вже повернені) — але лишатись обраним він мусить.
-        if self.selected_sale_id != "" and self.selected_sale_id not in sales:
-            sale = SaleDAO.get_by_id_with_all_relationship(int(self.selected_sale_id))
-            if sale is not None:
-                sales[self.selected_sale_id] = f"№{sale.id} від {sale.movement.date}"
-        self.list_sales = [(title, sale_id) for sale_id, title in sales.items()]
 
     def _load_units(self, sale_id: int, movement_id: int, selected_ids: Optional[List[int]] = None):
         self.units = SaleReturnDAO.get_sale_units_for_edit(sale_id, movement_id)
@@ -673,6 +681,12 @@ class EditSaleReturnsState(FullEditMixin, AppState):
         if self.can_edit_full:
             self.excluded[unit_id] = value
 
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "sale":
+            return self.on_change_sale(item_id)
+        if slot == "destination_storage":
+            self.on_change_id_destination_storage(item_id)
+
     @rx.event
     def on_change_sale(self, value: str):
         if not self.can_edit_full or value == "":
@@ -684,6 +698,7 @@ class EditSaleReturnsState(FullEditMixin, AppState):
         self.selected_sale_id = value
         if sale.movement.id_incoming_storage is not None:
             self.id_destination_storage = str(sale.movement.id_incoming_storage)
+            self.lookup_set_value("destination_storage", sale.movement.id_incoming_storage)
         self.compensations = {}
         self._load_units(int(value), self.item.id, selected_ids=[])
         yield rx.toast.warning("Перелік одиниць оновлено — оберіть, що саме повертається!")
@@ -729,8 +744,18 @@ class EditSaleReturnsState(FullEditMixin, AppState):
         self.selected_sale_id = str(self.item.id_sale)
         self.id_destination_storage = str(self.item.movement.id_destination_storage)
 
-        self._load_warehouses()
-        self._load_sales()
+        self.lookup_init_slot(
+            "sale",
+            "sale",
+            filters={"only_returnable": True, "include_id": self.item.id_sale},
+            selected_id=self.selected_sale_id,
+        )
+        self.lookup_init_slot(
+            "destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.id_destination_storage,
+        )
         self._load_editability(self.item.id)
 
         current_ids = [

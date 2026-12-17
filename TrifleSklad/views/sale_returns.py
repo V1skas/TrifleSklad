@@ -4,9 +4,9 @@ from TrifleSklad import routes
 from TrifleSklad.actions import Action
 from TrifleSklad.models import SaleReturn
 from TrifleSklad.movement.list_components import (
+    filter_async_select,
     filter_button,
     filter_card,
-    filter_select,
     pagination,
     sortable_column_header,
 )
@@ -315,11 +315,10 @@ def list_page() -> rx.Component:
         rx.skeleton(list_page_content(), loading=ListSaleReturnsState.in_progress, height="100%"),
         filter_panel=filter_card(
             ListSaleReturnsState,
-            filter_select(
+            filter_async_select(
                 "Склад призначення",
-                ListSaleReturnsState.filter_destination_storage,
-                ListSaleReturnsState.list_warehouses,
-                ListSaleReturnsState.on_change_filter_destination_storage,
+                ListSaleReturnsState,
+                "filter_destination_storage",
             ),
         ),
         on_mount=ListSaleReturnsState.on_load,
@@ -470,17 +469,11 @@ def _sale_selector() -> rx.Component:
         ),
         rx.fragment(
             rx.text("*Продаж для повернення:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть продаж", width="100%"),
-                rx.select.content(
-                    rx.foreach(
-                        AddSaleReturnsState.list_sales,
-                        lambda s: rx.select.item(s[0], value=s[1]),
-                    ),
-                    width="100%",
-                ),
-                value=AddSaleReturnsState.selected_sale_id,
-                on_change=AddSaleReturnsState.on_change_sale,
+            controls.async_select(
+                AddSaleReturnsState,
+                "sale",
+                placeholder="Оберіть продаж",
+                search_placeholder="Пошук за №, датою, клієнтом…",
             ),
         ),
     )
@@ -500,18 +493,10 @@ def _add_form() -> rx.Component:
             ),
             _sale_selector(),
             rx.text("*Склад призначення:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.foreach(
-                        AddSaleReturnsState.list_warehouses,
-                        lambda storage: rx.select.item(storage[0], value=storage[1]),
-                    ),
-                    width="100%",
-                ),
-                required=True,
-                value=AddSaleReturnsState.id_destination_storage,
-                on_change=AddSaleReturnsState.on_change_id_destination_storage,
+            controls.async_select(
+                AddSaleReturnsState,
+                "destination_storage",
+                placeholder="Оберіть зі списку",
             ),
             rx.text("*Статус:", weight="medium"),
             rx.select(
@@ -554,34 +539,19 @@ def _edit_form() -> rx.Component:
             rx.text("*Дата:", weight="medium"),
             controls.input_field(value=EditSaleReturnsState.item.movement.date, type="date", required=True, disabled=True, width="100%"),
             rx.text("*Вихідний продаж:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.foreach(
-                        EditSaleReturnsState.list_sales,
-                        lambda sale: rx.select.item(sale[0], value=sale[1], width="100%"),
-                    ),
-                    width="100%",
-                ),
-                required=True,
+            controls.async_select(
+                EditSaleReturnsState,
+                "sale",
+                placeholder="Оберіть зі списку",
+                search_placeholder="Пошук за №, датою, клієнтом…",
                 disabled=EditSaleReturnsState.is_view_only_edit,
-                value=EditSaleReturnsState.selected_sale_id,
-                on_change=EditSaleReturnsState.on_change_sale,
             ),
             rx.text("*Склад призначення:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.foreach(
-                        EditSaleReturnsState.list_warehouses,
-                        lambda storage: rx.select.item(storage[0], value=storage[1], width="100%"),
-                    ),
-                    width="100%",
-                ),
-                required=True,
+            controls.async_select(
+                EditSaleReturnsState,
+                "destination_storage",
+                placeholder="Оберіть зі списку",
                 disabled=EditSaleReturnsState.is_view_only_edit,
-                value=EditSaleReturnsState.id_destination_storage,
-                on_change=EditSaleReturnsState.on_change_id_destination_storage,
             ),
             rx.text("*Статус:", weight="medium"),
             rx.select(

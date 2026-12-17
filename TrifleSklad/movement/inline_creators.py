@@ -356,13 +356,15 @@ class LookupCreatorsMixin(rx.State, mixin=True):
     st_type: int = StorageType.WAREHOUSE
     st_slot: str = ""
     st_allow_type_choice: bool = False
-    st_list_responsibles: List[Tuple[str, str]] = []
 
     def _reset_storage_form(self):
         self.st_title = ""
         self.st_description = ""
         self.st_address = ""
         self.st_id_responsible = ""
+        init_fn = getattr(self, "lookup_init_slot", None)
+        if init_fn is not None:
+            init_fn("st_responsible", "worker", selected_id="")
 
     @rx.var
     def st_type_title(self) -> str:
@@ -386,9 +388,6 @@ class LookupCreatorsMixin(rx.State, mixin=True):
         self.st_type = storage_type
         self.st_slot = slot
         self.st_allow_type_choice = allow_type_choice
-        self.st_list_responsibles = [
-            (w.fio, str(w.id)) for w in WorkerDAO.get_all()
-        ]
         self.storage_create_open = True
 
     @rx.event
@@ -428,14 +427,16 @@ class LookupCreatorsMixin(rx.State, mixin=True):
             return rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
         if self.st_title.strip() == "":
             return rx.toast.error("Вкажіть назву місця зберігання!")
-        if not self.st_id_responsible.lstrip("-").isdigit() or int(self.st_id_responsible) <= 0:
+        slot_obj = getattr(self, "lookup_slots", {}).get("st_responsible")
+        resp_raw = slot_obj.selected_id if slot_obj is not None else self.st_id_responsible
+        if not resp_raw.lstrip("-").isdigit() or int(resp_raw) <= 0:
             return rx.toast.error("Оберіть відповідального!")
         storage = Storage(
             type=self.st_type,
             title=self.st_title.strip(),
             description=self.st_description.strip() or None,
             address=self.st_address.strip(),
-            id_responsible=int(self.st_id_responsible),
+            id_responsible=int(resp_raw),
         )
         flag, text, new_id = StorageDAO.add_one(storage, app_state.user.login)
         if not flag:

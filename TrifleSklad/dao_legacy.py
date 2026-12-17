@@ -5077,6 +5077,7 @@ class ClientIssueDAO:
         date_to: str = "",
         statuses: Optional[List[int]] = None,
         incoming_storage: Optional[str] = None,
+        destination_storage: Optional[str] = None,
         incoming_owner: Optional[str] = None,
         recipient: Optional[str] = None,
         contract_number: Optional[str] = None,
@@ -5088,6 +5089,7 @@ class ClientIssueDAO:
         conditions = movement_filter_conditions(
             date_from, date_to, statuses,
             incoming_storage=incoming_storage,
+            destination_storage=destination_storage,
             incoming_owner=incoming_owner,
             catalog_ids=catalog_ids,
         )

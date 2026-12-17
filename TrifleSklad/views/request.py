@@ -309,130 +309,35 @@ def _position_dialog(state) -> rx.Component:
             controls.dialog_heading("Додавання позиції"),
             rx.vstack(
                 rx.text("*Найменування з каталогу:", size="2"),
-                rx.popover.root(
-                    rx.popover.trigger(
-                        rx.button(
-                            rx.text(
-                                rx.cond(
-                                    state.new_position_catalog_title != "",
-                                    state.new_position_catalog_title,
-                                    "Оберіть позицію",
-                                ),
-                                size="2",
-                                color=rx.cond(
-                                    state.new_position_catalog_title != "",
-                                    "inherit",
-                                    rx.color("gray", 9),
-                                ),
-                                overflow="hidden",
-                                text_overflow="ellipsis",
-                                white_space="nowrap",
-                            ),
-                            rx.spacer(),
-                            rx.icon("chevrons-up-down", size=16, color=rx.color("gray", 9)),
-                            variant="surface",
-                            color_scheme="gray",
-                            width="100%",
-                            justify="start",
-                            style={
-                                "border": f"1px solid {rx.color('gray', 6)}",
-                                "font_weight": "normal",
-                            },
+                rx.hstack(
+                    rx.select.root(
+                        rx.select.trigger(
+                            placeholder="Всі категорії",
+                            width="13em",
+                            flex_shrink="0",
                         ),
-                    ),
-                    rx.popover.content(
-                        rx.vstack(
-                            rx.card(
-                                rx.vstack(
-                                    controls.search_field(
-                                        placeholder="Пошук за назвою",
-                                        value=state.search_catalog,
-                                        on_change=state.set_search_catalog,
-                                        width="100%",
-                                        size="2",
-                                    ),
-                                    rx.select.root(
-                                        rx.select.trigger(
-                                            placeholder="Всі категорії",
-                                            width="100%",
-                                            size="2",
-                                        ),
-                                        rx.select.content(
-                                            rx.foreach(
-                                                state.catalog_category_options,
-                                                lambda c: rx.select.item(c[0], value=c[1]),
-                                            ),
-                                        ),
-                                        value=state.filter_catalog_category,
-                                        on_change=state.set_filter_catalog_category,
-                                        width="100%",
-                                        size="2",
-                                    ),
-                                    spacing="2",
-                                    width="100%",
-                                ),
-                                padding="0.6em",
-                                width="100%",
-                                style={
-                                    "background_color": rx.color("gray", 3),
-                                    "border": f"1px solid {rx.color('gray', 5)}",
-                                },
+                        rx.select.content(
+                            rx.foreach(
+                                state.catalog_category_options,
+                                lambda c: rx.select.item(c[0], value=c[1]),
                             ),
-                            rx.scroll_area(
-                                rx.vstack(
-                                    rx.foreach(
-                                        state.filtered_catalog,
-                                        lambda c: rx.box(
-                                            rx.hstack(
-                                                rx.text(
-                                                    c[0],
-                                                    size="2",
-                                                    weight=rx.cond(
-                                                        state.new_position_catalog == c[1],
-                                                        "bold",
-                                                        "regular",
-                                                    ),
-                                                ),
-                                                rx.spacer(),
-                                                rx.cond(
-                                                    state.new_position_catalog == c[1],
-                                                    rx.icon(
-                                                        "check",
-                                                        size=16,
-                                                        color=rx.color("accent", 9),
-                                                    ),
-                                                ),
-                                                width="100%",
-                                                align="center",
-                                            ),
-                                            padding="0.4em 0.6em",
-                                            border_radius="var(--radius-2)",
-                                            cursor="pointer",
-                                            background_color=rx.cond(
-                                                state.new_position_catalog == c[1],
-                                                rx.color("accent", 3),
-                                                "transparent",
-                                            ),
-                                            _hover={"background_color": rx.color("accent", 4)},
-                                            on_click=state.select_catalog_position(c[1]),
-                                            width="100%",
-                                        ),
-                                    ),
-                                    spacing="1",
-                                    width="100%",
-                                ),
-                                type="auto",
-                                scrollbars="vertical",
-                                style={"max_height": "16em", "width": "100%"},
-                            ),
-                            spacing="2",
-                            width="100%",
                         ),
-                        width="30em",
-                        max_width="90vw",
+                        value=state.filter_catalog_category,
+                        on_change=state.set_filter_catalog_category,
                     ),
-                    open=state.is_catalog_popover_open,
-                    on_open_change=state.set_catalog_popover_open,
+                    rx.box(
+                        controls.async_select(
+                            state,
+                            "catalog_position",
+                            placeholder="Оберіть позицію",
+                            search_placeholder="Пошук за назвою позиції...",
+                        ),
+                        flex="1",
+                        min_width="0",
+                    ),
+                    spacing="2",
+                    width="100%",
+                    align="center",
                 ),
                 rx.cond(
                     state.new_position_catalog != "",
@@ -709,20 +614,18 @@ def _request_form(state) -> rx.Component:
                 state.is_issue_type,
                 rx.vstack(
                     rx.text("*Отримувач:"),
-                    rx.select.root(
-                        rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                        rx.select.content(rx.foreach(state.list_workers, lambda w: rx.select.item(w[0], value=w[1])), width="100%"),
-                        value=state.id_responsible,
-                        on_change=state.set_id_responsible,
-                        width="100%",
+                    controls.async_select(
+                        state,
+                        "responsible",
+                        placeholder="Оберіть зі списку",
+                        search_placeholder="Пошук за ПІБ...",
                     ),
                     rx.text("*Призначення (площадка/відділ):"),
-                    rx.select.root(
-                        rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                        rx.select.content(rx.foreach(state.list_destinations, lambda d: rx.select.item(d[0], value=d[1])), width="100%"),
-                        value=state.id_destination_storage,
-                        on_change=state.set_id_destination_storage,
-                        width="100%",
+                    controls.async_select(
+                        state,
+                        "destination_storage",
+                        placeholder="Оберіть зі списку",
+                        search_placeholder="Пошук за назвою або адресою...",
                     ),
                     spacing="2", width="100%", align="stretch",
                 ),
@@ -865,12 +768,11 @@ def process_page_content() -> rx.Component:
             _process_required_table(),
             rx.divider(),
             rx.text("*Склад:"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(rx.foreach(ProcessRequestsState.list_storages, lambda s: rx.select.item(s[0], value=s[1])), width="100%"),
-                value=ProcessRequestsState.id_incoming_storage,
-                on_change=ProcessRequestsState.set_id_incoming_storage,
-                width="100%",
+            controls.async_select(
+                ProcessRequestsState,
+                "incoming_storage",
+                placeholder="Оберіть зі списку",
+                search_placeholder="Пошук складу...",
             ),
             rx.text("*Власник:"),
             rx.select.root(
@@ -884,12 +786,11 @@ def process_page_content() -> rx.Component:
                 ProcessRequestsState.is_issue == False,
                 rx.vstack(
                     rx.text("*Відповідальний за продаж:"),
-                    rx.select.root(
-                        rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                        rx.select.content(rx.foreach(ProcessRequestsState.list_workers, lambda w: rx.select.item(w[0], value=w[1])), width="100%"),
-                        value=ProcessRequestsState.id_responsible,
-                        on_change=ProcessRequestsState.set_id_responsible,
-                        width="100%",
+                    controls.async_select(
+                        ProcessRequestsState,
+                        "responsible",
+                        placeholder="Оберіть зі списку",
+                        search_placeholder="Пошук за ПІБ...",
                     ),
                     spacing="1", align="stretch", width="100%",
                 ),

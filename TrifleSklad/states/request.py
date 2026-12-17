@@ -1,4 +1,3 @@
-from datetime import date
 from typing import Dict, List, Optional, Tuple
 
 import reflex as rx
@@ -14,7 +13,6 @@ from TrifleSklad.dao_legacy import (
     RequestDAO,
     SaleDAO,
     StorageDAO,
-    WorkerDAO,
 )
 from TrifleSklad.declared import (
     MovementsStatus,
@@ -40,6 +38,7 @@ from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
+from TrifleSklad.states.lookup_mixin import LOOKUP_ALL, LookupMixin
 from TrifleSklad.utils.clock import now_local
 
 # Типи заявки, які підтримуються (відділи/площадки = виды видачі).
@@ -329,7 +328,7 @@ class ListRequestsState(AppState):
         return rx.redirect(routes.CATALOG_REQUESTS_ADD)
 
 
-class _RequestFormState(rx.State, mixin=True):
+class _RequestFormState(LookupMixin, rx.State, mixin=True):
     """Спільна логіка форм заявки (додавання/редагування): тип, отримувач,
     призначення, коментар і перелік позицій каталогу."""
 
@@ -338,16 +337,11 @@ class _RequestFormState(rx.State, mixin=True):
     id_destination_storage: str = ""
     comment: str = ""
 
-    list_workers: List[Tuple[str, str]] = []
-    list_destinations: List[Tuple[str, str]] = []
-    list_catalog: List[Tuple[str, str]] = []
     list_categories: List[Tuple[str, str]] = []
-    search_catalog: str = ""
     filter_catalog_category: str = "all"
-    is_catalog_popover_open: bool = False
     # довідник характеристик каталогу: id -> (divisible, capacity, unit, uniq)
     _catalog_info: Dict[int, Tuple[bool, float, str, bool]] = {}
-    _catalog_category_by_id: Dict[str, Optional[int]] = {}
+    _catalog_titles: Dict[int, str] = {}
 
     new_position_catalog: str = ""
     new_position_count: str = "1"
@@ -369,34 +363,49 @@ class _RequestFormState(rx.State, mixin=True):
     positions: List[Tuple] = []
     expanded_positions: Dict[int, bool] = {}
 
+    def _init_form_lookup_slots(self):
+        self.lookup_init_slot(
+            "responsible",
+            "worker",
+            selected_id=self.id_responsible,
+        )
+        self.lookup_init_slot(
+            "destination_storage",
+            "storage",
+            filters={
+                "type_in": [StorageType.TECHNICAL_SITE, StorageType.DEPARTMENT]
+            },
+            selected_id=self.id_destination_storage,
+        )
+        cat_filters = (
+            {"category_id": self.filter_catalog_category}
+            if self.filter_catalog_category not in ("", "all", LOOKUP_ALL)
+            else {}
+        )
+        self.lookup_init_slot(
+            "catalog_position",
+            "product_catalog",
+            filters=cat_filters,
+            selected_id=self.new_position_catalog,
+        )
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "responsible":
+            self.id_responsible = item_id
+        elif slot == "destination_storage":
+            self.id_destination_storage = item_id
+        elif slot == "catalog_position":
+            return self.set_new_position_catalog(item_id)
+
     def _load_form_lists(self):
-        self.list_workers = [(w.fio, str(w.id)) for w in WorkerDAO.get_all()]
-        destinations = StorageDAO.get_all_by_type(
-            StorageType.TECHNICAL_SITE
-        ) + StorageDAO.get_all_by_type(StorageType.DEPARTMENT)
-        self.list_destinations = [(s.title, str(s.id)) for s in destinations]
         categories = ProductCategoryDAO.get_all()
         self.list_categories = sorted(
             [(c.title, str(c.id)) for c in categories],
             key=lambda c: c[0].lower(),
         )
-        catalog = ProductCatalogDAO.get_all()
-        self.list_catalog = sorted(
-            [(p.title, str(p.id)) for p in catalog],
-            key=lambda c: c[0].lower(),
-        )
-        self._catalog_info = {
-            p.id: (
-                p.divisible,
-                p.capacity,
-                measure_unit(p.divisible, p.unit, p.capacity_unit),
-                p.uniq,
-            )
-            for p in catalog
-        }
-        self._catalog_category_by_id = {
-            str(p.id): p.id_category for p in catalog
-        }
+        self._catalog_info = {}
+        self._catalog_titles = {}
+        self._init_form_lookup_slots()
 
     def _recompute_source_lock(self):
         """Визначає зафіксовані склад і власника за вже доданими в заявку
@@ -458,39 +467,6 @@ class _RequestFormState(rx.State, mixin=True):
     @rx.var
     def catalog_category_options(self) -> List[Tuple[str, str]]:
         return [("Всі категорії", "all")] + self.list_categories
-
-    @rx.var
-    def new_position_catalog_title(self) -> str:
-        if self.new_position_catalog == "":
-            return ""
-        return next(
-            (c[0] for c in self.list_catalog if c[1] == self.new_position_catalog),
-            "",
-        )
-
-    @rx.var
-    def filtered_catalog(self) -> List[Tuple[str, str]]:
-        term = self.search_catalog.strip().lower()
-        cat_filter = self.filter_catalog_category
-        result = []
-        for c in self.list_catalog:
-            if cat_filter != "all":
-                c_cat = self._catalog_category_by_id.get(c[1])
-                if str(c_cat) != cat_filter:
-                    continue
-            if term != "" and term not in c[0].lower():
-                continue
-            result.append(c)
-        if self.new_position_catalog != "" and not any(
-            c[1] == self.new_position_catalog for c in result
-        ):
-            selected = next(
-                (c for c in self.list_catalog if c[1] == self.new_position_catalog),
-                None,
-            )
-            if selected is not None:
-                result = [selected] + result
-        return result
 
     @rx.var
     def has_available_units(self) -> bool:
@@ -669,20 +645,8 @@ class _RequestFormState(rx.State, mixin=True):
         self.request_type = value
 
     @rx.event
-    def set_id_responsible(self, value: str):
-        self.id_responsible = value
-
-    @rx.event
-    def set_id_destination_storage(self, value: str):
-        self.id_destination_storage = value
-
-    @rx.event
     def set_comment(self, value: str):
         self.comment = value
-
-    @rx.event
-    def set_search_catalog(self, value: str):
-        self.search_catalog = value
 
     @rx.event
     def set_search_unit(self, value: str):
@@ -701,24 +665,24 @@ class _RequestFormState(rx.State, mixin=True):
     @rx.event
     def set_filter_catalog_category(self, value: str):
         self.filter_catalog_category = value
-
-    @rx.event
-    def set_catalog_popover_open(self, value: bool):
-        self.is_catalog_popover_open = value
-
-    @rx.event
-    def select_catalog_position(self, catalog_id: str):
-        self.is_catalog_popover_open = False
-        return self.set_new_position_catalog(catalog_id)
+        if "catalog_position" in self.lookup_slots:
+            filters = (
+                {"category_id": value}
+                if value not in ("", "all", LOOKUP_ALL)
+                else {}
+            )
+            self.lookup_update_filters(
+                "catalog_position", filters, reset_selection=False
+            )
 
     @rx.event
     def open_position_dialog(self):
         self.new_position_catalog = ""
         self.new_position_count = "1"
         self.new_position_part = ""
-        self.search_catalog = ""
         self.filter_catalog_category = "all"
-        self.is_catalog_popover_open = False
+        if "catalog_position" in self.lookup_slots:
+            self.lookup_update_filters("catalog_position", {}, reset_selection=True)
         self.search_unit = ""
         self.available_units = []
         self.new_position_unit_ids = []
@@ -731,12 +695,15 @@ class _RequestFormState(rx.State, mixin=True):
     @rx.event
     def set_position_dialog_open(self, value: bool):
         self.is_position_dialog_open = value
-        if not value:
-            self.is_catalog_popover_open = False
 
     @rx.event
     def set_new_position_catalog(self, value: str):
         self.new_position_catalog = value
+        if (
+            "catalog_position" in self.lookup_slots
+            and self.lookup_slots["catalog_position"].selected_id != value
+        ):
+            self.lookup_set_value("catalog_position", value)
         self.new_position_count = "1"
         self.new_position_part = ""
         self.search_unit = ""
@@ -749,6 +716,17 @@ class _RequestFormState(rx.State, mixin=True):
             cid = int(value)
             units = ProductDAO.get_available_on_warehouses_by_catalog(cid)
             info = self._catalog_info.get(cid)
+            if info is None:
+                cat_obj = ProductCatalogDAO.get_by_id(cid)
+                if cat_obj is not None:
+                    info = (
+                        cat_obj.divisible,
+                        cat_obj.capacity,
+                        measure_unit(cat_obj.divisible, cat_obj.unit, cat_obj.capacity_unit),
+                        cat_obj.uniq,
+                    )
+                    self._catalog_info[cid] = info
+                    self._catalog_titles[cid] = cat_obj.title
             divisible = info[0] if info is not None else False
             capacity = info[1] if info is not None else 0
             unit_name = info[2] if info is not None else ""
@@ -887,7 +865,12 @@ class _RequestFormState(rx.State, mixin=True):
                     return rx.toast.error("Кількість має бути більше нуля!")
                 part = 0
 
-        title = next((t for t, cid in self.list_catalog if cid == str(catalog_id)), "")
+        title = self._catalog_titles.get(catalog_id, "")
+        if not title:
+            cat_obj = ProductCatalogDAO.get_by_id(catalog_id)
+            if cat_obj is not None:
+                title = cat_obj.title
+                self._catalog_titles[catalog_id] = title
         unit_by_id = {u[0]: u for u in self.available_units}
         ordered_ids = sorted(selected_ids)
         unit_detail_rows: List[UnitDetailRow] = []
@@ -916,7 +899,8 @@ class _RequestFormState(rx.State, mixin=True):
         self.new_position_catalog = ""
         self.new_position_count = "1"
         self.new_position_part = ""
-        self.search_catalog = ""
+        if "catalog_position" in self.lookup_slots:
+            self.lookup_set_value("catalog_position", "", "")
         self.search_unit = ""
         self.available_units = []
         self.new_position_unit_ids = []
@@ -964,11 +948,9 @@ class AddRequestsState(_RequestFormState, AppState):
         self.request_type = str(MovementsType.ISSUE)
         self.id_responsible = ""
         self.id_destination_storage = ""
-        self.comment = ""
         self.new_position_catalog = ""
         self.new_position_count = "1"
         self.new_position_part = ""
-        self.search_catalog = ""
         self.search_unit = ""
         self.unit_filter_storage = "all"
         self.unit_filter_owner = "all"
@@ -1034,15 +1016,25 @@ class EditRequestsState(_RequestFormState, AppState):
             yield rx.toast.error("Виконану заявку не можна редагувати!")
             return
 
-        self._load_form_lists()
         self.request_type = str(self.item.type)
         self.id_responsible = str(self.item.id_responsible) if self.item.id_responsible else ""
         self.id_destination_storage = (
             str(self.item.id_destination_storage) if self.item.id_destination_storage else ""
         )
         self.comment = self.item.comment or ""
+        self.new_position_catalog = ""
+        self.filter_catalog_category = "all"
+        self._load_form_lists()
         self.positions = []
         for pc in self.item.products_catalog:
+            if pc.product is not None:
+                self._catalog_info[pc.id_product_catalog] = (
+                    pc.product.divisible,
+                    pc.product.capacity,
+                    measure_unit(pc.product.divisible, pc.product.unit, pc.product.capacity_unit),
+                    pc.product.uniq,
+                )
+                self._catalog_titles[pc.id_product_catalog] = pc.product.title
             detail_rows = [
                 build_unit_detail_row(u, pc.product)
                 for u in sorted(pc.products or [], key=lambda p: p.id or 0)
@@ -1059,10 +1051,8 @@ class EditRequestsState(_RequestFormState, AppState):
                 )
             )
         self.expanded_positions = {}
-        self.new_position_catalog = ""
         self.new_position_count = "1"
         self.new_position_part = ""
-        self.search_catalog = ""
         self.search_unit = ""
         self.unit_filter_storage = "all"
         self.unit_filter_owner = "all"
@@ -1249,7 +1239,7 @@ class ViewRequestsState(AuditHistoryMixin, AppState):
             yield rx.toast.error(text)
 
 
-class ProcessRequestsState(AppState):
+class ProcessRequestsState(LookupMixin, AppState):
     """Обробка заявки оператором: формування виданого/проданого руху ТМЦ.
     Оператор обирає склад/власника (+ ціни для продажу), конкретні одиниці,
     система перевіряє відповідність позиціям заявки і створює рух, після чого
@@ -1261,9 +1251,7 @@ class ProcessRequestsState(AppState):
     id_incoming_owner: str = ""
     id_responsible: str = ""  # для продажу — відповідальний оператор
 
-    list_storages: List[Tuple[str, str]] = []
     list_owners: List[Tuple[str, str]] = []
-    list_workers: List[Tuple[str, str]] = []
 
     _products_state: Optional[ProductsMovementListState] = None
     expanded_positions: Dict[int, bool] = {}
@@ -1348,9 +1336,7 @@ class ProcessRequestsState(AppState):
         self.id_incoming_storage = ""
         self.id_incoming_owner = ""
         self.id_responsible = ""
-        self.list_storages = [(s.title, str(s.id)) for s in StorageDAO.get_all_by_type(StorageType.WAREHOUSE)]
         self.list_owners = [(o.title, str(o.id)) for o in OwnerDAO.get_all()]
-        self.list_workers = [(w.fio, str(w.id)) for w in WorkerDAO.get_all()]
 
         self._products_state = await self.get_state(ProductsMovementListState)
         self._products_state.items = []
@@ -1367,7 +1353,24 @@ class ProcessRequestsState(AppState):
             self.id_incoming_storage = str(storage_id)
         if owner_id is not None:
             self.id_incoming_owner = str(owner_id)
+        self.lookup_init_slot(
+            "incoming_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.id_incoming_storage,
+        )
+        self.lookup_init_slot(
+            "responsible",
+            "worker",
+            selected_id=self.id_responsible,
+        )
         self.in_process = False
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "incoming_storage":
+            self.set_id_incoming_storage(item_id)
+        elif slot == "responsible":
+            self.id_responsible = item_id
 
     def _sync_prefill_for_current_storage_owner(self):
         if self._products_state is None:
@@ -1392,10 +1395,6 @@ class ProcessRequestsState(AppState):
     def set_id_incoming_owner(self, value: str):
         self.id_incoming_owner = value
         self._sync_prefill_for_current_storage_owner()
-
-    @rx.event
-    def set_id_responsible(self, value: str):
-        self.id_responsible = value
 
     @rx.event
     async def process(self):

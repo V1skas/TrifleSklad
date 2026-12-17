@@ -15,6 +15,7 @@ from TrifleSklad.movement.inline_creator_components import (
     supplier_create_dialog,
 )
 from TrifleSklad.movement.list_components import (
+    filter_async_select,
     filter_button,
     filter_card,
     filter_select,
@@ -182,28 +183,11 @@ def _movement_product_catalog_add_edit_form() -> rx.Component:
             width="100%",
         ),
         rx.text("Найменування з каталогу:", width="100%"),
-        rx.select.root(
-            rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-            rx.select.content(
-                controls.search_field(
-                    rx.input.slot(rx.icon("search")),
-                    placeholder="Пошук за назвою",
-                    value=MovementProductCatalogAddEditFormState.search_catalog,
-                    on_change=MovementProductCatalogAddEditFormState.on_change_search_catalog,
-                    width="100%",
-                    margin_bottom="0.5em",
-                ),
-                rx.foreach(
-                    MovementProductCatalogAddEditFormState.products_catalog_list,
-                    lambda product_catalog: rx.select.item(product_catalog[0], value=product_catalog[1]),
-                ),
-                width="100%",
-            ),
-            required=True,
+        controls.async_select(
+            MovementProductCatalogAddEditFormState,
+            "product_catalog",
+            placeholder="Оберіть зі списку",
             disabled=~MovementProductCatalogAddEditFormState.category_chosen,
-            value=MovementProductCatalogAddEditFormState.id_product_catalog,
-            on_change=MovementProductCatalogAddEditFormState.on_change_id_product_catalog,
-            width="100%",
         ),
         rx.hstack(
             rx.spacer(),
@@ -972,17 +956,15 @@ def list_page() -> rx.Component:
         rx.skeleton(list_page_content(), loading=ListAdmissionState.in_progress, height="100%"),
         filter_panel=filter_card(
             ListAdmissionState,
-            filter_select(
+            filter_async_select(
                 "Постачальник",
-                ListAdmissionState.filter_supplier,
-                ListAdmissionState.list_suppliers,
-                ListAdmissionState.on_change_filter_supplier,
+                ListAdmissionState,
+                "filter_supplier",
             ),
-            filter_select(
+            filter_async_select(
                 "Склад призначення",
-                ListAdmissionState.filter_destination_storage,
-                ListAdmissionState.list_warehouses,
-                ListAdmissionState.on_change_filter_destination_storage,
+                ListAdmissionState,
+                "filter_destination_storage",
             ),
             filter_select(
                 "Власник призначення",
@@ -1002,37 +984,18 @@ def _add_form() -> rx.Component:
             rx.text("*Дата:", weight="medium"),
             controls.input_field(type="date", required=True, default_value=AddAdmissionState.item.movement.date, width="100%", on_change=AddAdmissionState.on_change_date),
             rx.text("*Постачальник:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.foreach(AddAdmissionState.list_suppliers, lambda supplier: rx.select.item(supplier[0], value=supplier[1])),
-                    width="100%",
-                ),
-                required=True,
-                value=AddAdmissionState.id_supplier,
-                on_change=AddAdmissionState.on_change_id_supplier,
+            controls.async_select(
+                AddAdmissionState,
+                "supplier",
+                placeholder="Оберіть зі списку",
             ),
             create_lookup_button(Action.SUPPLIERS_CREATE, "Створити постачальника", AddAdmissionState.open_supplier_create),
             supplier_create_dialog(AddAdmissionState),
             rx.text("*Склад:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.vstack(
-                        controls.search_field(
-                            placeholder="Введіть назву для пошуку",
-                            width="100%",
-                            value=AddAdmissionState.search_name_destination_storage,
-                            on_change=AddAdmissionState.on_change_search_name_destination_storage,
-                        ),
-                        rx.foreach(AddAdmissionState.list_storages, lambda storage: rx.select.item(storage[0], value=storage[1], width="100%")),
-                        width="100%",
-                    ),
-                    width="100%",
-                ),
-                required=True,
-                value=AddAdmissionState.id_destination_storage,
-                on_change=AddAdmissionState.on_change_id_destination_storage,
+            controls.async_select(
+                AddAdmissionState,
+                "destination_storage",
+                placeholder="Оберіть зі списку",
             ),
             create_lookup_button(
                 Action.STORAGE_CREATE,
@@ -1169,39 +1132,18 @@ def _edit_form() -> rx.Component:
             rx.text("*Дата:", weight="medium"),
             controls.input_field(type="date", required=True, default_value=EditAdmissionState.item.movement.date, disabled=EditAdmissionState.is_view_only_edit, on_change=EditAdmissionState.on_change_date, width="100%"),
             rx.text("*Постачальник:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.foreach(EditAdmissionState.list_suppliers, lambda supplier: rx.select.item(supplier[0], value=supplier[1])),
-                    width="100%",
-                ),
-                required=True,
+            controls.async_select(
+                EditAdmissionState,
+                "supplier",
+                placeholder="Оберіть зі списку",
                 disabled=EditAdmissionState.is_view_only_edit,
-                value=EditAdmissionState.id_supplier,
-                default_value=EditAdmissionState.id_supplier,
-                on_change=EditAdmissionState.on_change_id_supplier,
             ),
             rx.text("*Склад:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.vstack(
-                        controls.search_field(
-                            placeholder="Введіть назву для пошуку",
-                            width="100%",
-                            value=EditAdmissionState.search_name_destination_storage,
-                            on_change=EditAdmissionState.on_change_search_name_destination_storage,
-                        ),
-                        rx.foreach(EditAdmissionState.list_storages, lambda storage: rx.select.item(storage[0], value=storage[1], width="100%")),
-                        width="100%",
-                    ),
-                    width="100%",
-                ),
-                required=True,
+            controls.async_select(
+                EditAdmissionState,
+                "destination_storage",
+                placeholder="Оберіть зі списку",
                 disabled=EditAdmissionState.is_view_only_edit,
-                value=EditAdmissionState.id_destination_storage,
-                default_value=EditAdmissionState.id_destination_storage,
-                on_change=EditAdmissionState.on_change_id_destination_storage,
             ),
             rx.text("*Одержувач:", weight="medium"),
             rx.select.root(

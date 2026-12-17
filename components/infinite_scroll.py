@@ -27,6 +27,9 @@ class InfiniteScroll(Div):
         props.setdefault("id", get_unique_variable_name())
         return super().create(*children, **props)
 
+    def _exclude_props(self) -> list[str]:
+        return [*super()._exclude_props(), "on_load_more"]
+
     def add_imports(self):
         return {"react": ["useEffect", "useRef"]}
 

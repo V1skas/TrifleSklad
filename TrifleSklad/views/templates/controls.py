@@ -1,3 +1,5 @@
+from typing import Any
+
 import reflex as rx
 
 
@@ -504,4 +506,34 @@ def button_image_secondary(name_icon: str = "package", icon_size: int = 20, *arg
         width="2rem",
         height="2rem",
         **prop,
+    )
+
+
+def async_select(
+    state_cls,
+    slot: str,
+    *,
+    placeholder: str = "Оберіть зі списку",
+    search_placeholder: str = "Пошук…",
+    all_label: str = "Усі",
+    empty_label: str = "Нічого не знайдено",
+    clearable: bool = False,
+    disabled: Any = False,
+    width: str = "100%",
+    **props,
+) -> rx.Component:
+    """Асинхронний селект-комбобокс для форм та діалогів (ледачий пошук + infinite_scroll)."""
+    from components.async_combobox import async_combobox
+
+    return async_combobox(
+        state_cls,
+        slot,
+        placeholder=placeholder,
+        search_placeholder=search_placeholder,
+        all_label=all_label,
+        empty_label=empty_label,
+        clearable=clearable,
+        disabled=disabled,
+        width=width,
+        **props,
     )

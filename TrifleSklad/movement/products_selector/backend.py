@@ -6,13 +6,14 @@ from TrifleSklad.dao_legacy import ProductCatalogDAO, ProductDAO
 from TrifleSklad.declared import format_amount, measure_unit, whole_unit_label
 from TrifleSklad.models import Product
 from TrifleSklad.services.setting import SettingsService
+from TrifleSklad.states.lookup_mixin import LookupMixin
 
 
 # Сентинел «без вибору» для select-ів (Radix забороняє порожнє value у item).
 ALL = "all"
 
 
-class ProductsSelectorState(rx.State):
+class ProductsSelectorState(LookupMixin, rx.State):
     # Обрані одиниці (повні об'єкти) — лишаються видимими завжди, незалежно від
     # фільтрів. Доступні (необрані) одиниці підвантажуються порціями з сервера.
     selected: List[Product] = []
@@ -26,7 +27,6 @@ class ProductsSelectorState(rx.State):
     # Каскад вибору: категорія → позиція каталогу. Список одиниць з'являється
     # лише після вибору конкретної позиції каталогу.
     category_options: List[Tuple[str, str]] = []
-    catalog_options: List[Tuple[str, str]] = []
     filter_category: str = ALL          # id категорії або ALL
     filter_catalog: str = ALL           # id позиції каталогу або ALL
     filter_accounting: str = ALL        # ALL / "included" / "excluded"
@@ -72,7 +72,6 @@ class ProductsSelectorState(rx.State):
         self.filter_by_storage = -1
         self.exclude_products = []
         self.category_options = []
-        self.catalog_options = []
         self.filter_category = ALL
         self.filter_catalog = ALL
         self.filter_accounting = ALL
@@ -312,22 +311,16 @@ class ProductsSelectorState(rx.State):
             )
         ]
 
-    def _reload_catalog_options(self) -> None:
-        self.catalog_options = [
-            (title, str(cid))
-            for cid, title in ProductDAO.get_catalog_options_by_owner_storage(
-                self.filter_by_owner,
-                self.filter_by_storage,
-                self._category_id_value(),
-                self._excluded_ids(),
-            )
-        ]
-
     def _filter_in_options(self, value: str, options: List[Tuple[str, str]]) -> bool:
         """Чи доступне збережене значення фільтра серед опцій (ALL/"" — завжди)."""
         if value == ALL or value == "":
             return True
         return any(opt[1] == value for opt in options)
+
+    def _catalog_slot_filters(self) -> Dict[str, object]:
+        return {
+            "category_id": self.filter_category if self.filter_category != ALL else None,
+        }
 
     def set_filter(
         self,
@@ -337,10 +330,7 @@ class ProductsSelectorState(rx.State):
     ) -> None:
         """Ініціалізація діалогу: місце/власник, перелік виключень, опції та
         список одиниць. Категорію й позицію каталогу ЗБЕРІГАЄМО між відкриттями
-        (TS-59) — скидаємо лише пошук/облік/масовий вибір. Опції рахуємо з
-        урахуванням уже доданих у рух одиниць: вичерпані категорії/позиції не
-        показуємо, а якщо збережене значення стало недоступним — скидаємо на
-        «Усі …»."""
+        (TS-59) — скидаємо лише пошук/облік/масовий вибір."""
         self.filter_by_owner = owner
         self.filter_by_storage = storage
         self.exclude_products = products
@@ -353,9 +343,13 @@ class ProductsSelectorState(rx.State):
         if not self._filter_in_options(self.filter_category, self.category_options):
             self.filter_category = ALL
             self.filter_catalog = ALL
-        self._reload_catalog_options()
-        if not self._filter_in_options(self.filter_catalog, self.catalog_options):
-            self.filter_catalog = ALL
+        self.lookup_init_slot(
+            "filter_catalog",
+            "product_catalog",
+            filters=self._catalog_slot_filters(),
+            selected_id=self.filter_catalog,
+            allow_all=True,
+        )
 
         # Метадані/підсумки збереженої позиції (або очищення, якщо позиції нема).
         self._load_catalog_meta()
@@ -386,6 +380,10 @@ class ProductsSelectorState(rx.State):
         self._load_page(reset=True)
         self.is_loading = False
 
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "filter_catalog":
+            return self.change_filter_catalog(item_id)
+
     @rx.event
     def reset_filters(self):
         self.filter_category = ALL
@@ -400,7 +398,11 @@ class ProductsSelectorState(rx.State):
         self.sel_capacity_unit = ""
         self.total_units = 0
         self.total_measure = 0
-        self._reload_catalog_options()
+        self.lookup_update_filters(
+            "filter_catalog",
+            self._catalog_slot_filters(),
+            reset_selection=True,
+        )
         self.is_loading = True
         yield
         self._load_page(reset=True)
@@ -417,7 +419,11 @@ class ProductsSelectorState(rx.State):
         self.sel_capacity_unit = ""
         self.mass_count = ""
         self.mass_measure = ""
-        self._reload_catalog_options()
+        self.lookup_update_filters(
+            "filter_catalog",
+            self._catalog_slot_filters(),
+            reset_selection=True,
+        )
         self.is_loading = True
         yield
         self._load_page(reset=True)

@@ -200,18 +200,10 @@ def storage_create_dialog(State) -> rx.Component:
                 _field("Опис:", State.st_description, State.on_change_st_description, area=True),
                 _field("Адреса:", State.st_address, State.on_change_st_address),
                 rx.text("*Відповідальний:", size="2"),
-                rx.select.root(
-                    rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                    rx.select.content(
-                        rx.foreach(
-                            State.st_list_responsibles,
-                            lambda w: rx.select.item(w[0], value=w[1]),
-                        ),
-                        width="100%",
-                    ),
-                    value=State.st_id_responsible,
-                    on_change=State.on_change_st_id_responsible,
-                    width="100%",
+                controls.async_select(
+                    State,
+                    "st_responsible",
+                    placeholder="Оберіть зі списку",
                 ),
                 controls.dialog_footer(
                     controls.dialog_cancel_button(on_click=State.set_storage_create_open(False)),

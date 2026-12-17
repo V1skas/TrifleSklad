@@ -10,6 +10,7 @@ from TrifleSklad.movement.inline_creator_components import (
     storage_create_dialog,
 )
 from TrifleSklad.movement.list_components import (
+    filter_async_select,
     filter_button,
     filter_card,
     filter_select,
@@ -101,11 +102,10 @@ def list_page() -> rx.Component:
         rx.skeleton(list_page_content(), loading=ListMovementsState.in_progress, height="100%"),
         filter_panel=filter_card(
             ListMovementsState,
-            filter_select(
+            filter_async_select(
                 "Склад відправлення",
-                ListMovementsState.filter_incoming_storage,
-                ListMovementsState.list_warehouses,
-                ListMovementsState.on_change_filter_incoming_storage,
+                ListMovementsState,
+                "filter_incoming_storage",
             ),
             filter_select(
                 "Власник відправлення",
@@ -113,11 +113,10 @@ def list_page() -> rx.Component:
                 ListMovementsState.list_owners,
                 ListMovementsState.on_change_filter_incoming_owner,
             ),
-            filter_select(
+            filter_async_select(
                 "Склад призначення",
-                ListMovementsState.filter_destination_storage,
-                ListMovementsState.list_warehouses,
-                ListMovementsState.on_change_filter_destination_storage,
+                ListMovementsState,
+                "filter_destination_storage",
             ),
             filter_select(
                 "Власник призначення",
@@ -143,27 +142,10 @@ def _add_form() -> rx.Component:
                 width="100%",
             ),
             rx.text("*Склад відправлення:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.vstack(
-                        controls.search_field(
-                            value=AddMovementsState.search_name_incoming_storage,
-                            on_change=AddMovementsState.on_change_search_name_incoming_storage,
-                            placeholder="Введіть назву для пошуку",
-                            width="100%",
-                        ),
-                        rx.foreach(
-                            AddMovementsState.filtered_incoming_storages,
-                            lambda storage: rx.select.item(storage[0], value=storage[1], width="100%"),
-                        ),
-                        width="100%",
-                    ),
-                    width="100%",
-                ),
-                required=True,
-                value=AddMovementsState.id_incoming_storage,
-                on_change=AddMovementsState.on_change_id_incoming_storage,
+            controls.async_select(
+                AddMovementsState,
+                "incoming_storage",
+                placeholder="Оберіть зі списку",
             ),
             create_lookup_button(
                 Action.STORAGE_CREATE,
@@ -187,27 +169,10 @@ def _add_form() -> rx.Component:
             create_lookup_button(Action.OWNERS_CREATE, "Створити власника", AddMovementsState.open_owner_create("incoming")),
             owner_create_dialog(AddMovementsState),
             rx.text("*Склад призначення:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.vstack(
-                        controls.search_field(
-                            value=AddMovementsState.search_name_destination_storage,
-                            on_change=AddMovementsState.on_change_search_name_destination_storage,
-                            placeholder="Введіть назву для пошуку",
-                            width="100%",
-                        ),
-                        rx.foreach(
-                            AddMovementsState.filtered_destination_storages,
-                            lambda storage: rx.select.item(storage[0], value=storage[1], width="100%"),
-                        ),
-                        width="100%",
-                    ),
-                    width="100%",
-                ),
-                required=True,
-                value=AddMovementsState.id_destination_storage,
-                on_change=AddMovementsState.on_change_id_destination_storage,
+            controls.async_select(
+                AddMovementsState,
+                "destination_storage",
+                placeholder="Оберіть зі списку",
             ),
             create_lookup_button(
                 Action.STORAGE_CREATE,
@@ -272,19 +237,11 @@ def _edit_form() -> rx.Component:
             rx.text("*Дата:", weight="medium"),
             controls.input_field(value=EditMovementsState.item.date, type="date", required=True, disabled=True, width="100%"),
             rx.text("*Склад відправлення:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.foreach(
-                        EditMovementsState.list_storages,
-                        lambda storage: rx.select.item(storage[0], value=storage[1], width="100%"),
-                    ),
-                    width="100%",
-                ),
-                required=True,
+            controls.async_select(
+                EditMovementsState,
+                "incoming_storage",
+                placeholder="Оберіть зі списку",
                 disabled=EditMovementsState.is_view_only_edit,
-                value=EditMovementsState.id_incoming_storage,
-                on_change=EditMovementsState.on_change_id_incoming_storage,
             ),
             rx.text("*Власник відправлення:", weight="medium"),
             rx.select.root(
@@ -302,19 +259,11 @@ def _edit_form() -> rx.Component:
                 on_change=EditMovementsState.on_change_id_incoming_owner,
             ),
             rx.text("*Склад призначення:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.foreach(
-                        EditMovementsState.list_storages,
-                        lambda storage: rx.select.item(storage[0], value=storage[1], width="100%"),
-                    ),
-                    width="100%",
-                ),
-                required=True,
+            controls.async_select(
+                EditMovementsState,
+                "destination_storage",
+                placeholder="Оберіть зі списку",
                 disabled=EditMovementsState.is_view_only_edit,
-                value=EditMovementsState.id_destination_storage,
-                on_change=EditMovementsState.on_change_id_destination_storage,
             ),
             rx.text("*Власник призначення:", weight="medium"),
             rx.select.root(

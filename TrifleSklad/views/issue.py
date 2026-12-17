@@ -13,6 +13,7 @@ from TrifleSklad.movement.inline_creator_components import (
     worker_create_dialog,
 )
 from TrifleSklad.movement.list_components import (
+    filter_async_select,
     filter_button,
     filter_card,
     filter_select,
@@ -101,11 +102,10 @@ def list_page() -> rx.Component:
         rx.skeleton(list_page_content(), loading=ListIssueState.in_progress, height="100%"),
         filter_panel=filter_card(
             ListIssueState,
-            filter_select(
+            filter_async_select(
                 "Склад відправлення",
-                ListIssueState.filter_incoming_storage,
-                ListIssueState.list_warehouses,
-                ListIssueState.on_change_filter_incoming_storage,
+                ListIssueState,
+                "filter_incoming_storage",
             ),
             filter_select(
                 "Власник відправлення",
@@ -113,17 +113,15 @@ def list_page() -> rx.Component:
                 ListIssueState.list_owners,
                 ListIssueState.on_change_filter_incoming_owner,
             ),
-            filter_select(
+            filter_async_select(
                 "Відповідальний",
-                ListIssueState.filter_recipient,
-                ListIssueState.list_recipients,
-                ListIssueState.on_change_filter_recipient,
+                ListIssueState,
+                "filter_recipient",
             ),
-            filter_select(
+            filter_async_select(
                 "Площадка/Відділ",
-                ListIssueState.filter_site,
-                ListIssueState.list_sites,
-                ListIssueState.on_change_filter_site,
+                ListIssueState,
+                "filter_site",
             ),
         ),
         on_mount=ListIssueState.on_load,
@@ -185,18 +183,10 @@ def _add_form() -> rx.Component:
                 on_change=AddIssueState.on_change_date,
             ),
             rx.text("*Склад:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.foreach(
-                        AddIssueState.list_incoming_storages,
-                        lambda storage: rx.select.item(storage[0], value=storage[1]),
-                    ),
-                    width="100%",
-                ),
-                required=True,
-                value=AddIssueState.id_incoming_storage,
-                on_change=AddIssueState.on_change_id_incoming_storage,
+            controls.async_select(
+                AddIssueState,
+                "incoming_storage",
+                placeholder="Оберіть зі списку",
             ),
             create_lookup_button(
                 Action.STORAGE_CREATE,
@@ -220,27 +210,11 @@ def _add_form() -> rx.Component:
             create_lookup_button(Action.OWNERS_CREATE, "Створити власника", AddIssueState.open_owner_create("")),
             owner_create_dialog(AddIssueState),
             rx.text("*Місце призначення:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.vstack(
-                        controls.search_field(
-                            placeholder="Введіть назву для пошуку",
-                            width="100%",
-                            value=AddIssueState.search_name_destination_storage,
-                            on_change=AddIssueState.on_change_search_name_destination_storage,
-                        ),
-                        rx.foreach(
-                            AddIssueState.list_destination_storages,
-                            lambda storage: rx.select.item(storage[0], value=storage[1], width="100%"),
-                        ),
-                        width="100%",
-                    ),
-                    width="100%",
-                ),
-                required=True,
-                value=AddIssueState.id_destination_storage,
-                on_change=AddIssueState.on_change_id_destination_storage,
+            controls.async_select(
+                AddIssueState,
+                "destination_storage",
+                placeholder="Оберіть зі списку",
+                search_placeholder="Пошук площадки або відділу…",
             ),
             create_lookup_button(
                 Action.STORAGE_CREATE,
@@ -249,18 +223,10 @@ def _add_form() -> rx.Component:
             ),
             storage_create_dialog(AddIssueState),
             rx.text("*Одержувач:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.foreach(
-                        AddIssueState.list_workers,
-                        lambda worker: rx.select.item(worker[0], value=worker[1]),
-                    ),
-                    width="100%",
-                ),
-                required=True,
-                value=AddIssueState.id_recipient,
-                on_change=AddIssueState.on_change_id_recipient,
+            controls.async_select(
+                AddIssueState,
+                "recipient",
+                placeholder="Оберіть зі списку",
             ),
             create_lookup_button(Action.WORKERS_CREATE, "Створити співробітника", AddIssueState.open_worker_create),
             worker_create_dialog(AddIssueState),
@@ -331,19 +297,11 @@ def _edit_form() -> rx.Component:
                 on_change=EditIssueState.on_change_date,
             ),
             rx.text("*Склад:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.foreach(
-                        EditIssueState.list_incoming_storages,
-                        lambda storage: rx.select.item(storage[0], value=storage[1]),
-                    ),
-                    width="100%",
-                ),
+            controls.async_select(
+                EditIssueState,
+                "incoming_storage",
+                placeholder="Оберіть зі списку",
                 disabled=EditIssueState.is_view_only_edit,
-                required=True,
-                value=EditIssueState.id_incoming_storage,
-                on_change=EditIssueState.on_change_id_incoming_storage,
             ),
             rx.text("*Власник:", weight="medium"),
             rx.select.root(
@@ -361,43 +319,19 @@ def _edit_form() -> rx.Component:
                 on_change=EditIssueState.on_change_id_incoming_owner,
             ),
             rx.text("*Місце призначення:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.vstack(
-                        controls.search_field(
-                            placeholder="Введіть назву для пошуку",
-                            width="100%",
-                            value=EditIssueState.search_name_destination_storage,
-                            on_change=EditIssueState.on_change_search_name_destination_storage,
-                        ),
-                        rx.foreach(
-                            EditIssueState.list_destination_storages,
-                            lambda storage: rx.select.item(storage[0], value=storage[1], width="100%"),
-                        ),
-                        width="100%",
-                    ),
-                    width="100%",
-                ),
-                required=True,
+            controls.async_select(
+                EditIssueState,
+                "destination_storage",
+                placeholder="Оберіть зі списку",
+                search_placeholder="Пошук площадки або відділу…",
                 disabled=EditIssueState.is_view_only_edit,
-                value=EditIssueState.id_destination_storage,
-                on_change=EditIssueState.on_change_id_destination_storage,
             ),
             rx.text("*Одержувач:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.foreach(
-                        EditIssueState.list_workers,
-                        lambda worker: rx.select.item(worker[0], value=worker[1]),
-                    ),
-                    width="100%",
-                ),
-                required=True,
+            controls.async_select(
+                EditIssueState,
+                "recipient",
+                placeholder="Оберіть зі списку",
                 disabled=EditIssueState.is_view_only_edit,
-                value=EditIssueState.id_recipient,
-                on_change=EditIssueState.on_change_id_recipient,
             ),
             rx.text("*Статус:", weight="medium"),
             rx.select(

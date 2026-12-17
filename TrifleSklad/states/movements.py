@@ -14,20 +14,49 @@ from TrifleSklad.declared import (
 )
 from TrifleSklad.models import Movement, Product
 from TrifleSklad.movement.inline_creators import LookupCreatorsMixin
-from TrifleSklad.movement.list_mixin import MovementListFilterMixin
+from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
+from TrifleSklad.states.lookup_mixin import LookupMixin
 from TrifleSklad.states.movement_cancel_mixin import CancelWithReasonMixin
 from TrifleSklad.states.movement_edit_mixin import FullEditMixin
 from TrifleSklad.utils.clock import now_local
 
 
-class ListMovementsState(MovementListFilterMixin, AppState):
+class ListMovementsState(MovementListFilterMixin, LookupMixin, AppState):
     items: List[Movement] = []
     in_progress: bool = True
+
+    def _load_section_filter_options(self):
+        self.lookup_init_slot(
+            "filter_incoming_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.filter_incoming_storage,
+            allow_all=True,
+        )
+        self.lookup_init_slot(
+            "filter_destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.filter_destination_storage,
+            allow_all=True,
+        )
+
+    def _reset_section_filter_values(self):
+        self.lookup_set_value("filter_incoming_storage", ALL)
+        self.lookup_set_value("filter_destination_storage", ALL)
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "filter_incoming_storage":
+            self.filter_incoming_storage = item_id
+            return self._apply_filters()
+        if slot == "filter_destination_storage":
+            self.filter_destination_storage = item_id
+            return self._apply_filters()
 
     def _reload(self):
         self._all_pages, self.items = MovementDAO.get_by_type_paginated(
@@ -162,54 +191,43 @@ class ViewMovementsState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
         yield rx.redirect(f"{routes.MOVEMENT_MOVEMENTS_VIEW_ID}{self.item.id}")
 
 
-class AddMovementsState(LookupCreatorsMixin, AppState):
+class AddMovementsState(LookupCreatorsMixin, LookupMixin, AppState):
     current_date: str = ""
 
     id_incoming_storage: str = ""
     id_incoming_owner: str = ""
-    search_name_incoming_storage: str = ""
 
     id_destination_storage: str = ""
     id_destination_owner: str = ""
-    search_name_destination_storage: str = ""
     status: str = ""
     comment: str = ""
 
-    list_storages: List[Tuple[str, str]] = []
     list_owners: List[Tuple[str, str]] = []
 
     _products_movement_list_state: Optional[ProductsMovementListState] = None
 
-    def _load_list_storages(self):
-        self.list_storages = [
-            (item.title, str(item.id))
-            for item in StorageDAO.get_all_by_type(StorageType.WAREHOUSE)
-        ]
-
     def _load_list_owners(self):
         self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
+
+    def _init_lookup_slots(self):
+        self.lookup_init_slot(
+            "incoming_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.id_incoming_storage,
+        )
+        self.lookup_init_slot(
+            "destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.id_destination_storage,
+        )
 
     def _status_index(self) -> int:
         for index, status_text in enumerate(movements_status_list):
             if status_text == self.status:
                 return index
         return MovementsStatus.CREATED
-
-    @rx.var
-    def filtered_incoming_storages(self) -> List[Tuple[str, str]]:
-        return [
-            item for item in self.list_storages
-            if self.search_name_incoming_storage == ""
-            or self.search_name_incoming_storage.lower() in item[0].lower()
-        ]
-
-    @rx.var
-    def filtered_destination_storages(self) -> List[Tuple[str, str]]:
-        return [
-            item for item in self.list_storages
-            if self.search_name_destination_storage == ""
-            or self.search_name_destination_storage.lower() in item[0].lower()
-        ]
 
     @rx.var
     def get_movement_statuses(self) -> List[str]:
@@ -235,12 +253,9 @@ class AddMovementsState(LookupCreatorsMixin, AppState):
         self.id_incoming_owner = ""
         self.id_destination_storage = ""
         self.id_destination_owner = ""
-        self.search_name_incoming_storage = ""
-        self.search_name_destination_storage = ""
         self.status = ""
         self.comment = ""
 
-        self._load_list_storages()
         self._load_list_owners()
 
         self._products_movement_list_state = await self.get_state(ProductsMovementListState)
@@ -258,6 +273,13 @@ class AddMovementsState(LookupCreatorsMixin, AppState):
             self.id_incoming_owner = str(default_owner)
             self.id_destination_owner = str(default_owner)
             self._products_movement_list_state.filter_by_owner = default_owner
+        self._init_lookup_slots()
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "incoming_storage":
+            self.on_change_id_incoming_storage(item_id)
+        elif slot == "destination_storage":
+            self.on_change_id_destination_storage(item_id)
 
     @rx.event
     def on_change_id_incoming_storage(self, value: str):
@@ -282,22 +304,6 @@ class AddMovementsState(LookupCreatorsMixin, AppState):
         self.id_destination_owner = value
 
     @rx.event
-    def on_change_search_name_incoming_storage(self, value: str):
-        self.search_name_incoming_storage = value
-
-    @rx.event
-    def on_click_search_name_incoming_storage(self):
-        self._load_list_storages()
-
-    @rx.event
-    def on_change_search_name_destination_storage(self, value: str):
-        self.search_name_destination_storage = value
-
-    @rx.event
-    def on_click_search_name_destination_storage(self):
-        self._load_list_storages()
-
-    @rx.event
     def on_change_status(self, value: str):
         self.status = value
 
@@ -310,14 +316,15 @@ class AddMovementsState(LookupCreatorsMixin, AppState):
         self.comment = value
 
     def _after_create_storage(self, new_id: int):
-        self._load_list_storages()
         if self.st_slot == "incoming":
             self.id_incoming_storage = str(new_id)
+            self.lookup_set_value("incoming_storage", new_id)
             if self._products_movement_list_state is not None:
                 self._products_movement_list_state.filter_by_storage = new_id
                 self._products_movement_list_state.items = []
         else:
             self.id_destination_storage = str(new_id)
+            self.lookup_set_value("destination_storage", new_id)
 
     def _after_create_owner(self, new_id: int):
         self._load_list_owners()
@@ -338,8 +345,6 @@ class AddMovementsState(LookupCreatorsMixin, AppState):
             id_destination_owner=self.id_destination_owner,
             status=self.status,
         )
-        self.search_name_incoming_storage = ""
-        self.search_name_destination_storage = ""
         self.comment = ""
 
         self.current_date = keep["current_date"]
@@ -349,8 +354,8 @@ class AddMovementsState(LookupCreatorsMixin, AppState):
         self.id_destination_owner = keep["id_destination_owner"]
         self.status = keep["status"]
 
-        self._load_list_storages()
         self._load_list_owners()
+        self._init_lookup_slots()
 
         self._products_movement_list_state.items = []
         await self._products_movement_list_state.on_load()
@@ -430,7 +435,7 @@ class AddMovementsState(LookupCreatorsMixin, AppState):
         yield rx.toast.error(text)
 
 
-class EditMovementsState(FullEditMixin, AppState):
+class EditMovementsState(FullEditMixin, LookupMixin, AppState):
     MOVEMENT_TYPE = MovementsType.MOVEMENT
 
     item: Optional[Movement] = None
@@ -438,20 +443,14 @@ class EditMovementsState(FullEditMixin, AppState):
 
     id_incoming_storage: str = ""
     id_incoming_owner: str = ""
-    search_name_incoming_storage: str = ""
 
     id_destination_storage: str = ""
     id_destination_owner: str = ""
-    search_name_destination_storage: str = ""
     status: str = ""
 
-    list_storages: List[Tuple[str, str]] = []
     list_owners: List[Tuple[str, str]] = []
 
     _products_movement_list_state: Optional[ProductsMovementListState] = None
-
-    def _load_list_storages(self):
-        self.list_storages = [(item.title, str(item.id)) for item in StorageDAO.get_all()]
 
     def _load_list_owners(self):
         self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
@@ -461,22 +460,6 @@ class EditMovementsState(FullEditMixin, AppState):
             if status_text == self.status:
                 return index
         return MovementsStatus.CREATED
-
-    @rx.var
-    def filtered_incoming_storages(self) -> List[Tuple[str, str]]:
-        return [
-            item for item in self.list_storages
-            if self.search_name_incoming_storage == ""
-            or self.search_name_incoming_storage.lower() in item[0].lower()
-        ]
-
-    @rx.var
-    def filtered_destination_storages(self) -> List[Tuple[str, str]]:
-        return [
-            item for item in self.list_storages
-            if self.search_name_destination_storage == ""
-            or self.search_name_destination_storage.lower() in item[0].lower()
-        ]
 
     @rx.var
     def get_movement_statuses(self) -> List[str]:
@@ -499,8 +482,6 @@ class EditMovementsState(FullEditMixin, AppState):
             return
 
         self.in_process = True
-        self.search_name_incoming_storage = ""
-        self.search_name_destination_storage = ""
 
         self.item = MovementDAO.get_by_id_with_product_storage_owner(int(id))
         if self.item is None:
@@ -515,8 +496,19 @@ class EditMovementsState(FullEditMixin, AppState):
         self.id_destination_owner = str(self.item.id_destination_owner)
         self.status = movements_status_list[self.item.status]
 
-        self._load_list_storages()
         self._load_list_owners()
+        self.lookup_init_slot(
+            "incoming_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.id_incoming_storage,
+        )
+        self.lookup_init_slot(
+            "destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.id_destination_storage,
+        )
 
         self._load_editability(self.item.id)
 
@@ -534,6 +526,12 @@ class EditMovementsState(FullEditMixin, AppState):
                 all_products.append(product)
         self._products_movement_list_state.prefill_for_edit(all_products)
         self.in_process = False
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "incoming_storage":
+            return self.on_change_id_incoming_storage(item_id)
+        if slot == "destination_storage":
+            self.on_change_id_destination_storage(item_id)
 
     def _reset_selection(self):
         """Джерело змінилось — перелік ТМЦ більше не відповідає новому місцю."""
@@ -571,22 +569,6 @@ class EditMovementsState(FullEditMixin, AppState):
         if not self.can_edit_full:
             return
         self.id_destination_owner = value
-
-    @rx.event
-    def on_change_search_name_incoming_storage(self, value: str):
-        self.search_name_incoming_storage = value
-
-    @rx.event
-    def on_click_search_name_incoming_storage(self):
-        self._load_list_storages()
-
-    @rx.event
-    def on_change_search_name_destination_storage(self, value: str):
-        self.search_name_destination_storage = value
-
-    @rx.event
-    def on_click_search_name_destination_storage(self):
-        self._load_list_storages()
 
     @rx.event
     def on_change_status(self, value: str):

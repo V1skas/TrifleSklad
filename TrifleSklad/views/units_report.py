@@ -77,16 +77,17 @@ def list_page_content() -> rx.Component:
                 flex="1",
                 min_width="0",
             ),
-            rx.select.root(
-                # width/flex_shrink — на trigger, не на root (rx.select.root
-                # не рендерить власний стилізовний DOM-елемент).
-                rx.select.trigger(placeholder="Усі позиції", width="18em", flex_shrink="0"),
-                rx.select.content(
-                    rx.select.item("Усі позиції", value=ALL),
-                    rx.foreach(ListUnitsReportState.list_catalog, lambda c: rx.select.item(c[0], value=c[1])),
+            rx.box(
+                controls.async_select(
+                    ListUnitsReportState,
+                    "filter_catalog",
+                    placeholder="Усі позиції",
+                    search_placeholder="Пошук за назвою позиції...",
+                    all_label="Усі позиції",
+                    clearable=True,
                 ),
-                value=ListUnitsReportState.filter_catalog_id,
-                on_change=ListUnitsReportState.on_change_filter_catalog,
+                width="18em",
+                flex_shrink="0",
             ),
             rx.select.root(
                 rx.select.trigger(placeholder="Усі", width="14em", flex_shrink="0"),

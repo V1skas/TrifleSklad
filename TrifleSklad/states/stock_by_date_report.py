@@ -13,6 +13,7 @@ from TrifleSklad.dao_legacy import (
 )
 from TrifleSklad.declared import StorageType, format_amount
 from TrifleSklad.states.app import AppState
+from TrifleSklad.states.lookup_mixin import LOOKUP_ALL, LookupMixin
 from TrifleSklad.utils.clock import now_local
 
 ALL = "all"
@@ -22,7 +23,7 @@ def _format_qty(total_count: float, units_count: int, divisible: bool) -> str:
     return format_amount(total_count) if divisible else str(units_count)
 
 
-class StockByDateReportState(AppState):
+class StockByDateReportState(LookupMixin, AppState):
     in_progress: bool = True
     table_loading: bool = False
 
@@ -55,7 +56,6 @@ class StockByDateReportState(AppState):
     _keep_dialog_on_return: bool = False
 
     list_categories: List[Tuple[str, str]] = []
-    _storages_cache: List[Tuple[str, str, int]] = []
 
     target_date: str = ""
     filter_category: str = ""
@@ -66,7 +66,6 @@ class StockByDateReportState(AppState):
     include_department: bool = False
     include_client: bool = False
 
-    search_storage: str = ""
     search_text: str = ""
 
     # Перше модальне вікно: розподіл обраного ТМЦ по складах на дату.
@@ -101,21 +100,46 @@ class StockByDateReportState(AppState):
             excluded.append(StorageType.CLIENT)
         return excluded
 
+    def _allowed_storage_types(self) -> List[int]:
+        allowed: List[int] = []
+        if self.include_warehouse:
+            allowed.append(StorageType.WAREHOUSE)
+        if self.include_site:
+            allowed.append(StorageType.TECHNICAL_SITE)
+        if self.include_department:
+            allowed.append(StorageType.DEPARTMENT)
+        if self.include_client:
+            allowed.append(StorageType.CLIENT)
+        return allowed
+
+    def _init_lookup_slots(self):
+        self.lookup_init_slot(
+            "filter_storage",
+            "storage",
+            filters={"type_in": self._allowed_storage_types()},
+            selected_id=self.filter_storage or LOOKUP_ALL,
+            allow_all=True,
+        )
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "filter_storage":
+            self.filter_storage = "" if item_id in ("", LOOKUP_ALL) else item_id
+
     def _load_filter_options(self):
         self.list_categories = ProductCategoryDAO.get_hierarchy_options()
-        self._storages_cache = [
-            (str(s.id), s.title, s.type) for s in StorageDAO.get_all()
-        ]
 
     def _sync_storage_filter(self):
-        if self.filter_storage == "":
-            return
         excluded = self._excluded_types()
-        for sid, _title, stype in self._storages_cache:
-            if sid == self.filter_storage:
-                if stype in excluded:
-                    self.filter_storage = ""
-                break
+        if self.filter_storage != "" and self.filter_storage.isdigit():
+            st_obj = StorageDAO.get_by_id(int(self.filter_storage))
+            if st_obj is not None and st_obj.type in excluded:
+                self.filter_storage = ""
+        if "filter_storage" in self.lookup_slots:
+            self.lookup_update_filters(
+                "filter_storage",
+                {"type_in": self._allowed_storage_types()},
+                reset_selection=(self.filter_storage == ""),
+            )
 
     def _reload(self):
         grouped = ProductDAO.get_stock_on_date_grouped(
@@ -152,25 +176,8 @@ class StockByDateReportState(AppState):
         return len(self.rows) > 0
 
     @rx.var
-    def filtered_list_storages(self) -> List[Tuple[str, str]]:
-        excluded = self._excluded_types()
-        base = [
-            (sid, title)
-            for sid, title, stype in self._storages_cache
-            if stype not in excluded
-        ]
-        term = self.search_storage.strip().lower()
-        if term == "":
-            return base
-        return [s for s in base if term in s[1].lower()]
-
-    @rx.var
     def filter_category_value(self) -> str:
         return self.filter_category if self.filter_category != "" else ALL
-
-    @rx.var
-    def filter_storage_value(self) -> str:
-        return self.filter_storage if self.filter_storage != "" else ALL
 
     @rx.event
     def toggle_sort(self, column: str):
@@ -217,7 +224,6 @@ class StockByDateReportState(AppState):
             self.include_site = False
             self.include_department = False
             self.include_client = False
-            self.search_storage = ""
             self.search_text = ""
             self.is_storages_open = False
             self.selected_catalog_id = -1
@@ -231,6 +237,7 @@ class StockByDateReportState(AppState):
             self.export_split_by_storage = False
             self.table_loading = False
 
+        self._init_lookup_slots()
         self._reload()
 
         if self._keep_dialog_on_return and (self.is_storages_open or self.is_units_open):
@@ -254,20 +261,12 @@ class StockByDateReportState(AppState):
         self.target_date = value
 
     @rx.event
-    def on_change_search_storage(self, value: str):
-        self.search_storage = value
-
-    @rx.event
     def on_change_search_text(self, value: str):
         self.search_text = value
 
     @rx.event
     def on_change_category(self, value: str):
         self.filter_category = "" if value == ALL else value
-
-    @rx.event
-    def on_change_storage(self, value: str):
-        self.filter_storage = "" if value == ALL else value
 
     @rx.event
     def on_change_accounting(self, value: str):
@@ -311,8 +310,8 @@ class StockByDateReportState(AppState):
         self.include_site = False
         self.include_department = False
         self.include_client = False
-        self.search_storage = ""
         self.search_text = ""
+        self._init_lookup_slots()
         self.table_loading = True
         yield
         self._reload()

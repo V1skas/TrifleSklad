@@ -14,20 +14,38 @@ from TrifleSklad.declared import (
 )
 from TrifleSklad.models import Movement, Product
 from TrifleSklad.movement.inline_creators import LookupCreatorsMixin
-from TrifleSklad.movement.list_mixin import MovementListFilterMixin
+from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
+from TrifleSklad.states.lookup_mixin import LookupMixin
 from TrifleSklad.states.movement_cancel_mixin import CancelWithReasonMixin
 from TrifleSklad.states.movement_edit_mixin import FullEditMixin
 from TrifleSklad.utils.clock import now_local
 
 
-class ListWriteOffState(MovementListFilterMixin, AppState):
+class ListWriteOffState(MovementListFilterMixin, LookupMixin, AppState):
     items: List[Movement] = []
     in_progress: bool = True
+
+    def _load_section_filter_options(self):
+        self.lookup_init_slot(
+            "filter_incoming_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.filter_incoming_storage,
+            allow_all=True,
+        )
+
+    def _reset_section_filter_values(self):
+        self.lookup_set_value("filter_incoming_storage", ALL)
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "filter_incoming_storage":
+            self.filter_incoming_storage = item_id
+            return self._apply_filters()
 
     def _reload(self):
         self._all_pages, self.items = MovementDAO.get_by_type_paginated(
@@ -160,30 +178,28 @@ class ViewWriteOffState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
         yield rx.redirect(f"{routes.MOVEMENT_WRITE_OFFS_VIEW_ID}{self.item.id}")
 
 
-class AddWriteOffState(LookupCreatorsMixin, AppState):
+class AddWriteOffState(LookupCreatorsMixin, LookupMixin, AppState):
     current_date: str = ""
 
     id_incoming_storage: str = ""
     id_incoming_owner: str = ""
-    search_name_incoming_storage: str = ""
     status: str = ""
     comment: str = ""
 
-    list_storages: List[Tuple[str, str]] = []
     list_owners: List[Tuple[str, str]] = []
 
     _products_movement_list_state: Optional[ProductsMovementListState] = None
 
-    def _load_list_storages(self):
-        self.list_storages = [
-            (item.title, str(item.id))
-            for item in StorageDAO.get_all_by_type(StorageType.WAREHOUSE)
-            if self.search_name_incoming_storage == ""
-            or self.search_name_incoming_storage.lower() in item.title.lower()
-        ]
-
     def _load_list_owners(self):
         self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
+
+    def _init_lookup_slots(self):
+        self.lookup_init_slot(
+            "incoming_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.id_incoming_storage,
+        )
 
     @rx.var
     def get_movement_statuses(self) -> List[str]:
@@ -207,11 +223,9 @@ class AddWriteOffState(LookupCreatorsMixin, AppState):
         self.current_date = now_local().date().__str__()
         self.id_incoming_storage = ""
         self.id_incoming_owner = ""
-        self.search_name_incoming_storage = ""
         self.status = ""
         self.comment = ""
 
-        self._load_list_storages()
         self._load_list_owners()
 
         self._products_movement_list_state = await self.get_state(ProductsMovementListState)
@@ -228,6 +242,11 @@ class AddWriteOffState(LookupCreatorsMixin, AppState):
         if default_owner is not None:
             self.id_incoming_owner = str(default_owner)
             self._products_movement_list_state.filter_by_owner = default_owner
+        self._init_lookup_slots()
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "incoming_storage":
+            self.on_change_id_incoming_storage(item_id)
 
     @rx.event
     def on_change_id_incoming_storage(self, value: str):
@@ -244,15 +263,6 @@ class AddWriteOffState(LookupCreatorsMixin, AppState):
             self._products_movement_list_state.items = []
 
     @rx.event
-    def on_change_search_name_incoming_storage(self, value: str):
-        self.search_name_incoming_storage = value
-        self._load_list_storages()
-
-    @rx.event
-    def on_click_search_name_incoming_storage(self):
-        self._load_list_storages()
-
-    @rx.event
     def on_change_status(self, value: str):
         self.status = value
 
@@ -265,8 +275,8 @@ class AddWriteOffState(LookupCreatorsMixin, AppState):
         self.comment = value
 
     def _after_create_storage(self, new_id: int):
-        self._load_list_storages()
         self.id_incoming_storage = str(new_id)
+        self.lookup_set_value("incoming_storage", new_id)
         if self._products_movement_list_state is not None:
             self._products_movement_list_state.filter_by_storage = new_id
             self._products_movement_list_state.items = []
@@ -285,7 +295,6 @@ class AddWriteOffState(LookupCreatorsMixin, AppState):
             id_incoming_owner=self.id_incoming_owner,
             status=self.status,
         )
-        self.search_name_incoming_storage = ""
         self.comment = ""
 
         self.current_date = keep["current_date"]
@@ -293,8 +302,8 @@ class AddWriteOffState(LookupCreatorsMixin, AppState):
         self.id_incoming_owner = keep["id_incoming_owner"]
         self.status = keep["status"]
 
-        self._load_list_storages()
         self._load_list_owners()
+        self._init_lookup_slots()
 
         self._products_movement_list_state.items = []
         await self._products_movement_list_state.on_load()
@@ -367,7 +376,7 @@ class AddWriteOffState(LookupCreatorsMixin, AppState):
         yield rx.toast.error(text)
 
 
-class EditWriteOffState(FullEditMixin, AppState):
+class EditWriteOffState(FullEditMixin, LookupMixin, AppState):
     MOVEMENT_TYPE = MovementsType.WRITE_OFF
 
     item: Optional[Movement] = None
@@ -375,21 +384,11 @@ class EditWriteOffState(FullEditMixin, AppState):
 
     id_incoming_storage: str = ""
     id_incoming_owner: str = ""
-    search_name_incoming_storage: str = ""
     status: str = ""
 
-    list_storages: List[Tuple[str, str]] = []
     list_owners: List[Tuple[str, str]] = []
 
     _products_movement_list_state: Optional[ProductsMovementListState] = None
-
-    def _load_list_storages(self):
-        self.list_storages = [
-            (item.title, str(item.id))
-            for item in StorageDAO.get_all_by_type(StorageType.WAREHOUSE)
-            if self.search_name_incoming_storage == ""
-            or self.search_name_incoming_storage.lower() in item.title.lower()
-        ]
 
     def _load_list_owners(self):
         self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
@@ -421,7 +420,6 @@ class EditWriteOffState(FullEditMixin, AppState):
             return
 
         self.in_process = True
-        self.search_name_incoming_storage = ""
         self.item = MovementDAO.get_by_id_with_product_storage_owner(int(id))
         if self.item is None:
             self.in_process = False
@@ -433,8 +431,13 @@ class EditWriteOffState(FullEditMixin, AppState):
         self.id_incoming_owner = str(self.item.id_incoming_owner)
         self.status = movements_status_list[self.item.status]
 
-        self._load_list_storages()
         self._load_list_owners()
+        self.lookup_init_slot(
+            "incoming_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.id_incoming_storage,
+        )
         self._load_editability(self.item.id)
 
         self._products_movement_list_state = await self.get_state(ProductsMovementListState)
@@ -451,6 +454,10 @@ class EditWriteOffState(FullEditMixin, AppState):
                 all_products.append(product)
         self._products_movement_list_state.prefill_for_edit(all_products)
         self.in_process = False
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "incoming_storage":
+            return self.on_change_id_incoming_storage(item_id)
 
     def _reset_selection(self):
         """Джерело змінилось — перелік ТМЦ більше не відповідає новому місцю."""
@@ -477,15 +484,6 @@ class EditWriteOffState(FullEditMixin, AppState):
             self._products_movement_list_state.filter_by_owner = int(value)
         self._reset_selection()
         yield rx.toast.warning("Перелік ТМЦ очищено — оберіть одиниці нового власника!")
-
-    @rx.event
-    def on_change_search_name_incoming_storage(self, value: str):
-        self.search_name_incoming_storage = value
-        self._load_list_storages()
-
-    @rx.event
-    def on_click_search_name_incoming_storage(self):
-        self._load_list_storages()
 
     @rx.event
     def on_change_status(self, value: str):

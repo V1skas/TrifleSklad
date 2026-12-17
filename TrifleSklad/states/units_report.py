@@ -4,7 +4,7 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import MovementDAO, ProductCatalogDAO, ProductDAO
+from TrifleSklad.dao_legacy import MovementDAO, ProductDAO
 from TrifleSklad.declared import (
     format_amount,
     measure_unit,
@@ -15,13 +15,13 @@ from TrifleSklad.models import Product
 from TrifleSklad.movement.list_mixin import ALL, SCROLL_TOP_SCRIPT
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.app import AppState
+from TrifleSklad.states.lookup_mixin import LOOKUP_ALL, LookupMixin
 
 
-class ListUnitsReportState(AppState):
+class ListUnitsReportState(LookupMixin, AppState):
     in_progress: bool = True
 
     items: List[Product] = []
-    list_catalog: List[Tuple[str, str]] = []
     search_str: Optional[str] = None
     filter_catalog_id: str = ALL
     filter_accounting: str = ALL
@@ -54,7 +54,18 @@ class ListUnitsReportState(AppState):
     _limit: int = 20
 
     def _load_catalog_options(self):
-        self.list_catalog = [(c.title, str(c.id)) for c in ProductCatalogDAO.get_all()]
+        self.lookup_init_slot(
+            "filter_catalog",
+            "product_catalog",
+            selected_id=self.filter_catalog_id or LOOKUP_ALL,
+            allow_all=True,
+        )
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "filter_catalog":
+            self.filter_catalog_id = ALL if item_id in ("", LOOKUP_ALL) else item_id
+            self._current_page = 1
+            self._load_list()
 
     def _catalog_filter(self) -> Optional[int]:
         if self.filter_catalog_id and self.filter_catalog_id != ALL:
@@ -136,12 +147,6 @@ class ListUnitsReportState(AppState):
     def on_change_search_str(self, value: str):
         # Гарячий пошук: фільтруємо одразу по вводу (з debounce у полі).
         self.search_str = value if value != "" else None
-        self._current_page = 1
-        self._load_list()
-
-    @rx.event
-    def on_change_filter_catalog(self, value: str):
-        self.filter_catalog_id = value
         self._current_page = 1
         self._load_list()
 

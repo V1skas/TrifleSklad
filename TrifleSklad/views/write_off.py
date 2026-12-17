@@ -10,6 +10,7 @@ from TrifleSklad.movement.inline_creator_components import (
     storage_create_dialog,
 )
 from TrifleSklad.movement.list_components import (
+    filter_async_select,
     filter_button,
     filter_card,
     filter_select,
@@ -97,11 +98,10 @@ def list_page() -> rx.Component:
         rx.skeleton(list_page_content(), loading=ListWriteOffState.in_progress, height="100%"),
         filter_panel=filter_card(
             ListWriteOffState,
-            filter_select(
+            filter_async_select(
                 "Склад",
-                ListWriteOffState.filter_incoming_storage,
-                ListWriteOffState.list_warehouses,
-                ListWriteOffState.on_change_filter_incoming_storage,
+                ListWriteOffState,
+                "filter_incoming_storage",
             ),
             filter_select(
                 "Власник",
@@ -127,27 +127,10 @@ def _add_form() -> rx.Component:
                 width="100%",
             ),
             rx.text("*Склад:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.vstack(
-                        controls.search_field(
-                            value=AddWriteOffState.search_name_incoming_storage,
-                            on_change=AddWriteOffState.on_change_search_name_incoming_storage,
-                            placeholder="Введіть назву для пошуку",
-                            width="100%",
-                        ),
-                        rx.foreach(
-                            AddWriteOffState.list_storages,
-                            lambda storage: rx.select.item(storage[0], value=storage[1], width="100%"),
-                        ),
-                        width="100%",
-                    ),
-                    width="100%",
-                ),
-                required=True,
-                value=AddWriteOffState.id_incoming_storage,
-                on_change=AddWriteOffState.on_change_id_incoming_storage,
+            controls.async_select(
+                AddWriteOffState,
+                "incoming_storage",
+                placeholder="Оберіть зі списку",
             ),
             create_lookup_button(
                 Action.STORAGE_CREATE,
@@ -213,19 +196,11 @@ def _edit_form() -> rx.Component:
             rx.text("*Дата:", weight="medium"),
             controls.input_field(value=EditWriteOffState.item.date, type="date", required=True, disabled=True, width="100%"),
             rx.text("*Склад:", weight="medium"),
-            rx.select.root(
-                rx.select.trigger(placeholder="Оберіть зі списку", width="100%"),
-                rx.select.content(
-                    rx.foreach(
-                        EditWriteOffState.list_storages,
-                        lambda storage: rx.select.item(storage[0], value=storage[1], width="100%"),
-                    ),
-                    width="100%",
-                ),
-                required=True,
+            controls.async_select(
+                EditWriteOffState,
+                "incoming_storage",
+                placeholder="Оберіть зі списку",
                 disabled=EditWriteOffState.is_view_only_edit,
-                value=EditWriteOffState.id_incoming_storage,
-                on_change=EditWriteOffState.on_change_id_incoming_storage,
             ),
             rx.text("*Власник:", weight="medium"),
             rx.select.root(

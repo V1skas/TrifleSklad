@@ -13,7 +13,6 @@ from TrifleSklad.dao_legacy import (
     ProductCatalogDAO,
     ProductCategoryDAO,
     StorageDAO,
-    SupplierDAO,
 )
 from TrifleSklad.declared import (
     MovementsStatus,
@@ -38,6 +37,7 @@ from TrifleSklad.movement.inline_creators import LookupCreatorsMixin
 from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
+from TrifleSklad.states.lookup_mixin import LookupMixin
 from TrifleSklad.states.movement_cancel_mixin import CancelWithReasonMixin
 from TrifleSklad.states.movement_edit_mixin import FullEditMixin
 from TrifleSklad.utils.clock import now_local
@@ -126,13 +126,12 @@ def _qty_label(pc: MovementProductsCatalog) -> str:
     )
 
 
-class MovementProductCatalogAddEditFormState(rx.State):
+class MovementProductCatalogAddEditFormState(LookupMixin, rx.State):
     item: MovementProductsCatalog = MovementProductsCatalog(
         count=0, price=0.0, id_product_catalog=-1, products=[]
     )
 
     exclude_products_catalog_list: List[int] = []
-    cache_products_catalog_list: List[ProductCatalog] = []
 
     id_product_catalog_entered: bool = False
     id_product_catalog_in_cache: str = ""
@@ -164,8 +163,6 @@ class MovementProductCatalogAddEditFormState(rx.State):
     position_excluded: bool = False
     unit_excluded: List[bool] = []
 
-    search_catalog: str = ""
-
     filter_category: str = ""
 
     price_input: str = "0"
@@ -193,26 +190,23 @@ class MovementProductCatalogAddEditFormState(rx.State):
     def selected_capacity_label(self) -> str:
         return format_amount(self.selected_capacity)
 
-    @rx.var
-    def products_catalog_list(self) -> List[Tuple[str, str]]:
-        self.cache_products_catalog_list = ProductCatalogDAO.get_all_exclude_ids(
-            self.exclude_products_catalog_list
+    def _catalog_filters(self) -> dict:
+        return {
+            "category_id": self.filter_category or None,
+            "exclude_ids": list(self.exclude_products_catalog_list),
+        }
+
+    def _init_product_catalog_slot(self):
+        self.lookup_init_slot(
+            "product_catalog",
+            "product_catalog",
+            filters=self._catalog_filters(),
+            selected_id=self.id_product_catalog_in_cache,
         )
-        if self.filter_category == "":
-            return []
-        allowed_category_ids = set(
-            str(i) for i in ProductCategoryDAO.get_self_and_children_ids(int(self.filter_category))
-        )
-        term = self.search_catalog.strip().lower()
-        return sorted(
-            (
-                (catalog.title, str(catalog.id))
-                for catalog in self.cache_products_catalog_list
-                if str(catalog.id_category) in allowed_category_ids
-                and (term == "" or term in catalog.title.lower())
-            ),
-            key=lambda option: option[0].lower(),
-        )
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "product_catalog":
+            self.on_change_id_product_catalog(item_id)
 
     @rx.var
     def item_products_list(self) -> List[Tuple[int, Product]]:
@@ -272,14 +266,9 @@ class MovementProductCatalogAddEditFormState(rx.State):
     def product_is_uniq(self) -> bool:
         return self.is_product_uniq
 
-    def _load_products_catalog_list(self):
-        self.cache_products_catalog_list = ProductCatalogDAO.get_all_exclude_ids(
-            self.exclude_products_catalog_list
-        )
-
     def set_exclude_products_catalog_list(self, exclude_list: List[int]):
-        self.exclude_products_catalog_list = exclude_list
-        self._load_products_catalog_list()
+        self.exclude_products_catalog_list = list(exclude_list)
+        self.lookup_update_filters("product_catalog", self._catalog_filters(), reset_selection=False)
 
     def __check_count_correct(self):
         if self.item.count <= 0:
@@ -452,17 +441,12 @@ class MovementProductCatalogAddEditFormState(rx.State):
         self.unit_excluded = excluded
         self._apply_units()
 
-    @rx.event
-    def on_change_search_catalog(self, value: str):
-        self.search_catalog = value
-
     def _reset_catalog_selection(self):
         self.item.product = None
         self.item.id_product_catalog = -1
         self.item.products = []
         self.item.count = 0
         self.id_product_catalog_in_cache = ""
-        self.search_catalog = ""
         self.is_product_uniq = False
         self.selected_divisible = False
         self.selected_capacity = 0
@@ -482,13 +466,19 @@ class MovementProductCatalogAddEditFormState(rx.State):
             return
         self.filter_category = value
         self._reset_catalog_selection()
+        self.lookup_update_filters(
+            "product_catalog",
+            self._catalog_filters(),
+            reset_selection=True,
+        )
 
     @rx.event
     def on_change_id_product_catalog(self, value: str):
         self.id_product_catalog_in_cache = value
-        selected = next(
-            (c for c in self.cache_products_catalog_list if str(c.id) == value),
-            None,
+        selected = (
+            ProductCatalogDAO.get_by_id(int(value))
+            if value and value.lstrip("-").isdigit()
+            else None
         )
         if selected is None:
             return
@@ -659,9 +649,9 @@ class MovementProductCatalogAddEditFormState(rx.State):
             if item.product is not None and item.product.id_category is not None
             else ""
         )
-        self.search_catalog = ""
         self.price_input = str(item.price)
         self._load_filter_category_options()
+        self._init_product_catalog_slot()
 
     @rx.event
     def clear(self):
@@ -682,12 +672,12 @@ class MovementProductCatalogAddEditFormState(rx.State):
         self.position_excluded = False
         self.id_product_catalog_entered = False
         self.id_product_catalog_in_cache = ""
-        self.search_catalog = ""
         self.filter_category = ""
         self.price_input = "0"
         self.error_count = False
         self.error_price = False
         self._load_filter_category_options()
+        self._init_product_catalog_slot()
         self._reset_new_product()
         self.is_create_open = False
 
@@ -796,31 +786,32 @@ class MovementProductCatalogAddEditFormState(rx.State):
             self.new_capacity = "0"
 
     def _select_catalog_in_line(self, catalog_id: int, category_id: str):
-        self._load_products_catalog_list()
-        self.search_catalog = ""
         self.filter_category = category_id
-        for catalog in self.cache_products_catalog_list:
-            if catalog.id == catalog_id:
-                self.id_product_catalog_in_cache = str(catalog.id)
-                self.item.product = catalog
-                self.item.id_product_catalog = catalog.id
-                self.is_product_uniq = catalog.uniq
-                self.selected_divisible = catalog.divisible
-                self.selected_capacity = catalog.capacity or 0
-                self.selected_no_fixed_capacity = bool(catalog.no_fixed_capacity)
-                self.entered_capacity = ""
-                self.error_capacity = False
-                self.unit_amounts = []
-                self.unit_prices = []
-                self.bulk_capacity = ""
-                self.bulk_price = ""
-                self.unit_excluded = []
-                self.position_excluded = False
-                for unit in self.item.products:
-                    unit.id_product_catalog = catalog.id
-                self._sync_unit_rows()
-                self._apply_units()
-                break
+        if catalog_id in self.exclude_products_catalog_list:
+            return
+        catalog = ProductCatalogDAO.get_by_id(catalog_id)
+        if catalog is None:
+            return
+        self.id_product_catalog_in_cache = str(catalog.id)
+        self.item.product = catalog
+        self.item.id_product_catalog = catalog.id
+        self.is_product_uniq = catalog.uniq
+        self.selected_divisible = catalog.divisible
+        self.selected_capacity = catalog.capacity or 0
+        self.selected_no_fixed_capacity = bool(catalog.no_fixed_capacity)
+        self.entered_capacity = ""
+        self.error_capacity = False
+        self.unit_amounts = []
+        self.unit_prices = []
+        self.bulk_capacity = ""
+        self.bulk_price = ""
+        self.unit_excluded = []
+        self.position_excluded = False
+        for unit in self.item.products:
+            unit.id_product_catalog = catalog.id
+        self._sync_unit_rows()
+        self._apply_units()
+        self._init_product_catalog_slot()
 
     @rx.event
     async def create_product(self):
@@ -1010,18 +1001,39 @@ class MovementProductCatalogDetailedViewState(rx.State):
         return rx.redirect(f"{routes.REPORTS_UNITS_VIEW_ID}{unit_id}")
 
 
-class ListAdmissionState(MovementListFilterMixin, AppState):
+class ListAdmissionState(MovementListFilterMixin, LookupMixin, AppState):
     items: List[Admission] = []
     in_progress: bool = True
 
     filter_supplier: str = ALL
-    list_suppliers: List[Tuple[str, str]] = []
 
     def _load_section_filter_options(self):
-        self.list_suppliers = [(s.title, str(s.id)) for s in SupplierDAO.get_all()]
+        self.lookup_init_slot(
+            "filter_supplier",
+            "supplier",
+            selected_id=self.filter_supplier,
+            allow_all=True,
+        )
+        self.lookup_init_slot(
+            "filter_destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.filter_destination_storage,
+            allow_all=True,
+        )
 
     def _reset_section_filter_values(self):
         self.filter_supplier = ALL
+        self.lookup_set_value("filter_supplier", ALL)
+        self.lookup_set_value("filter_destination_storage", ALL)
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "filter_supplier":
+            self.filter_supplier = item_id
+            return self._apply_filters()
+        if slot == "filter_destination_storage":
+            self.filter_destination_storage = item_id
+            return self._apply_filters()
 
     def _reload(self):
         self._all_pages, self.items = AdmissionDAO.get_paginated(
@@ -1086,7 +1098,7 @@ class ListAdmissionState(MovementListFilterMixin, AppState):
         return self._apply_filters()
 
 
-class AddAdmissionState(LookupCreatorsMixin, AppState):
+class AddAdmissionState(LookupCreatorsMixin, LookupMixin, AppState):
     class ProductCatalogDialogPages:
         EDIT = "edit"
         VIEW = "view"
@@ -1112,10 +1124,6 @@ class AddAdmissionState(LookupCreatorsMixin, AppState):
     )
     current_product_catalog_index: int = -1
 
-    search_name_destination_storage: str = ""
-
-    list_suppliers: List[Tuple[str, str]] = []
-    list_storages: List[Tuple[str, str]] = []
     list_owners: List[Tuple[str, str]] = []
     list_payment_types: List[Tuple[str, str]] = []
     list_nds_rates: List[Tuple[str, str]] = []
@@ -1126,21 +1134,18 @@ class AddAdmissionState(LookupCreatorsMixin, AppState):
     is_product_dialog_view_mode: bool = False
     _keep_product_dialog_admission_id: int = -1
 
-    def _load_suppliers(self):
-        self.list_suppliers = [
-            (item.title, str(item.id)) for item in SupplierDAO.get_all()
-        ]
-
-    def _load_storages(self):
-        self.list_storages = [
-            (item.title, str(item.id))
-            for item in StorageDAO.get_all()
-            if item.type == StorageType.WAREHOUSE
-            and (
-                self.search_name_destination_storage == ""
-                or self.search_name_destination_storage.lower() in item.title.lower()
-            )
-        ]
+    def _init_lookup_slots(self):
+        self.lookup_init_slot(
+            "supplier",
+            "supplier",
+            selected_id=self.item.id_supplier,
+        )
+        self.lookup_init_slot(
+            "destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.item.movement.id_destination_storage,
+        )
 
     def _load_owners(self):
         self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
@@ -1203,12 +1208,9 @@ class AddAdmissionState(LookupCreatorsMixin, AppState):
         )
 
         self.current_product_catalog_index = -1
-        self.search_name_destination_storage = ""
         self.is_open_product_catalog_dialog = False
         self.product_catalog_dialog_page = self.ProductCatalogDialogPages.EMPTY
 
-        self._load_suppliers()
-        self._load_storages()
         self._load_owners()
         self._load_payment_types()
         self._load_nds_rates()
@@ -1226,6 +1228,7 @@ class AddAdmissionState(LookupCreatorsMixin, AppState):
             default_nds_rate = NDSRateDAO.get_default_id()
             if default_nds_rate is not None:
                 self.item.id_nds_rate = default_nds_rate
+        self._init_lookup_slots()
 
     @rx.var
     def id_destination_storage(self) -> str:
@@ -1279,14 +1282,13 @@ class AddAdmissionState(LookupCreatorsMixin, AppState):
     def total_display(self) -> str:
         return _format_money(self._nds_split()[2])
 
-    @rx.event
-    def on_change_search_name_destination_storage(self, value: str):
-        self.search_name_destination_storage = value
-        self._load_storages()
-
-    @rx.event
-    def on_click_search_name_destination_storage(self):
-        self._load_storages()
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "supplier":
+            self.item.id_supplier = int(item_id) if item_id.lstrip("-").isdigit() else -1
+        elif slot == "destination_storage":
+            self.item.movement.id_destination_storage = (
+                int(item_id) if item_id.lstrip("-").isdigit() else -1
+            )
 
     @rx.event
     def on_change_id_destination_storage(self, value: str):
@@ -1451,8 +1453,8 @@ class AddAdmissionState(LookupCreatorsMixin, AppState):
         self.is_open_product_catalog_dialog = False
 
     def _after_create_supplier(self, new_id: int):
-        self._load_suppliers()
         self.item.id_supplier = new_id
+        self.lookup_set_value("supplier", new_id)
 
     def _after_create_owner(self, new_id: int):
         self._load_owners()
@@ -1468,8 +1470,8 @@ class AddAdmissionState(LookupCreatorsMixin, AppState):
         self._recompute_total()
 
     def _after_create_storage(self, new_id: int):
-        self._load_storages()
         self.item.movement.id_destination_storage = new_id
+        self.lookup_set_value("destination_storage", new_id)
 
     async def _reset_for_continue(self):
         m = self.item.movement
@@ -1506,11 +1508,10 @@ class AddAdmissionState(LookupCreatorsMixin, AppState):
         self.is_open_product_catalog_dialog = False
         self.product_catalog_dialog_page = self.ProductCatalogDialogPages.EMPTY
 
-        self._load_suppliers()
-        self._load_storages()
         self._load_owners()
         self._load_payment_types()
         self._load_nds_rates()
+        self._init_lookup_slots()
 
         form_state = await self.get_state(MovementProductCatalogAddEditFormState)
         form_state.clear()
@@ -1551,7 +1552,7 @@ class AddAdmissionState(LookupCreatorsMixin, AppState):
         yield rx.redirect(f"{routes.MOVEMENT_ADMISSIONS_VIEW_ID}{id}", replace=True)
 
 
-class EditAdmissionState(FullEditMixin, AppState):
+class EditAdmissionState(FullEditMixin, LookupMixin, AppState):
     MOVEMENT_TYPE = MovementsType.ADMISSION
 
     class ProductCatalogDialogPages:
@@ -1563,10 +1564,6 @@ class EditAdmissionState(FullEditMixin, AppState):
     in_process: bool = True
     current_product_catalog_index: int = -1
 
-    search_name_destination_storage: str = ""
-
-    list_suppliers: List[Tuple[str, str]] = []
-    list_storages: List[Tuple[str, str]] = []
     list_owners: List[Tuple[str, str]] = []
     list_payment_types: List[Tuple[str, str]] = []
     list_nds_rates: List[Tuple[str, str]] = []
@@ -1580,22 +1577,6 @@ class EditAdmissionState(FullEditMixin, AppState):
     # Позиції, які користувач прибрав із переліку: видаляються при збереженні,
     # а не одразу при кліку (щоб «Скасувати» справді нічого не змінювало).
     removed_line_ids: List[int] = []
-
-    def _load_suppliers(self):
-        self.list_suppliers = [
-            (item.title, str(item.id)) for item in SupplierDAO.get_all()
-        ]
-
-    def _load_storages(self):
-        self.list_storages = [
-            (item.title, str(item.id))
-            for item in StorageDAO.get_all()
-            if item.type == StorageType.WAREHOUSE
-            and (
-                self.search_name_destination_storage == ""
-                or self.search_name_destination_storage.lower() in item.title.lower()
-            )
-        ]
 
     def _load_owners(self):
         self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
@@ -1644,10 +1625,7 @@ class EditAdmissionState(FullEditMixin, AppState):
             return
 
         self.in_process = True
-        self.search_name_destination_storage = ""
 
-        self._load_suppliers()
-        self._load_storages()
         self._load_owners()
         self._load_payment_types()
         self._load_nds_rates()
@@ -1658,6 +1636,18 @@ class EditAdmissionState(FullEditMixin, AppState):
             yield rx.redirect(routes.MOVEMENT_ADMISSIONS)
             yield rx.toast.error("Запис не знайдено!")
             return
+
+        self.lookup_init_slot(
+            "supplier",
+            "supplier",
+            selected_id=self.item.id_supplier,
+        )
+        self.lookup_init_slot(
+            "destination_storage",
+            "storage",
+            filters={"type_in": [StorageType.WAREHOUSE]},
+            selected_id=self.item.movement.id_destination_storage,
+        )
 
         if (
             self._keep_product_dialog_admission_id == int(id)
@@ -1766,14 +1756,11 @@ class EditAdmissionState(FullEditMixin, AppState):
     def has_item_movement_products_catalog(self) -> bool:
         return self.item is not None and len(self.item.movement.products_catalog) > 0
 
-    @rx.event
-    def on_change_search_name_destination_storage(self, value: str):
-        self.search_name_destination_storage = value
-        self._load_storages()
-
-    @rx.event
-    def on_click_search_name_destination_storage(self):
-        self._load_storages()
+    def on_lookup_selected(self, slot: str, item_id: str):
+        if slot == "supplier":
+            self.on_change_id_supplier(item_id)
+        elif slot == "destination_storage":
+            self.on_change_id_destination_storage(item_id)
 
     @rx.event
     def on_change_id_destination_storage(self, value: str):

@@ -489,18 +489,6 @@ def _type_select(value, on_change) -> rx.Component:
     )
 
 
-def _worker_select(value, on_change, workers) -> rx.Component:
-    return rx.select.root(
-        rx.select.trigger(placeholder="Оберіть відповідального", width="100%"),
-        rx.select.content(
-            rx.foreach(workers, lambda w: rx.select.item(w[1], value=w[0])),
-            width="100%",
-        ),
-        value=value,
-        on_change=on_change,
-    )
-
-
 def _form_fields(state) -> rx.Component:
     return rx.grid(
         titled_section(
@@ -532,7 +520,12 @@ def _form_fields(state) -> rx.Component:
                 width="100%",
             ),
             rx.text("*Відповідальний", weight="medium", size="2"),
-            _worker_select(state.id_responsible, state.set_id_responsible, state.list_workers),
+            controls.async_select(
+                state,
+                "responsible",
+                placeholder="Оберіть відповідального",
+                search_placeholder="Пошук за ПІБ...",
+            ),
             rx.hstack(
                 rx.switch(checked=state.is_default, on_change=state.set_is_default),
                 rx.text("За замовчуванням для рухів", size="2"),

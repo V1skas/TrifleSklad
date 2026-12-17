@@ -1,20 +1,28 @@
 import reflex as rx
 
+from components.infinite_scroll import infinite_scroll
 from TrifleSklad.movement.list_mixin import ALL
+from TrifleSklad.services.lookup_service import LookupOption
 from TrifleSklad.views.templates import controls
 
 
-def filter_select(label: str, value, options, on_change) -> rx.Component:
+def filter_select(label: str, value, options, on_change, *, value_first: bool = False) -> rx.Component:
     """Селект-фільтр зі сентинелом «Усі» (ALL) як окремий візуально
     відокремлений блок фільтра (`controls.filter_group`), щоб критерії в картці
-    не зливались. options — список (назва, id-рядок)."""
+    не зливались. options — список (назва, id-рядок) або (id-рядок, назва) при value_first=True."""
     return controls.filter_group(
         label,
         rx.select.root(
             rx.select.trigger(placeholder="Усі", width="100%"),
             rx.select.content(
                 rx.select.item("Усі", value=ALL),
-                rx.foreach(options, lambda o: rx.select.item(o[0], value=o[1])),
+                rx.foreach(
+                    options,
+                    lambda o: rx.select.item(
+                        o[1] if value_first else o[0],
+                        value=o[0] if value_first else o[1],
+                    ),
+                ),
                 width="100%",
             ),
             value=value,
@@ -24,31 +32,80 @@ def filter_select(label: str, value, options, on_change) -> rx.Component:
     )
 
 
-def _catalog_row(State, option) -> rx.Component:
-    """Рядок мультивибору позиції каталогу: клік перемикає галочку.
-    `option` — (id-рядок, «назва (одиниця)», чи обраний)."""
-    return rx.hstack(
-        rx.cond(
-            option[2],
-            rx.icon("check", size=16, color=rx.color("accent", 9)),
-            rx.box(width="16px", height="16px", flex_shrink="0"),
+def filter_async_select(
+    label: str,
+    state_cls,
+    slot: str,
+    *,
+    all_label: str = "Усі",
+    placeholder: str = "Усі",
+    clearable: bool = True,
+    **props,
+) -> rx.Component:
+    """Асинхронний селект-фільтр для картки фільтрів (в середині controls.filter_group)."""
+    return controls.filter_group(
+        label,
+        controls.async_select(
+            state_cls,
+            slot,
+            placeholder=placeholder,
+            all_label=all_label,
+            clearable=clearable,
+            width="100%",
+            **props,
         ),
-        rx.text(option[1], size="2"),
-        spacing="2",
-        align="center",
-        width="100%",
-        padding="0.35em 0.5em",
-        border_radius="0.35em",
-        cursor="pointer",
-        on_click=lambda: State.toggle_catalog(option[0]),
-        _hover={"background_color": rx.color("accent", 3)},
+    )
+
+
+def _catalog_row(State, option: LookupOption, *, selected: bool) -> rx.Component:
+    """Рядок мультивибору позиції каталогу: клік перемикає галочку."""
+    return rx.box(
+        rx.icon(
+            "check",
+            size=16,
+            color=rx.color("accent", 9),
+            flex_shrink="0",
+        )
+        if selected
+        else rx.box(width="16px", height="16px", flex_shrink="0"),
+        rx.vstack(
+            rx.text(
+                option.label,
+                size="2",
+                weight="medium" if selected else "regular",
+                width="100%",
+                overflow="hidden",
+                text_overflow="ellipsis",
+                white_space="nowrap",
+            ),
+            rx.cond(
+                option.subtitle != "",
+                rx.text(
+                    option.subtitle,
+                    size="1",
+                    color=rx.color("gray", 10),
+                    width="100%",
+                    overflow="hidden",
+                    text_overflow="ellipsis",
+                    white_space="nowrap",
+                ),
+            ),
+            spacing="0",
+            flex="1",
+            min_width="0",
+            align="start",
+        ),
+        class_name="trifle-combobox-option",
+        role="option",
+        aria_selected=selected,
+        on_click=lambda: State.toggle_catalog(option.id),
     )
 
 
 def catalog_filter(State) -> rx.Component:
     """Фільтр за позиціями каталогу, що входять до руху: кнопка-поповер зі
-    списком і пошуком. Обрані позиції спливають наверх, повторний клік знімає
-    вибір. Спільний для всіх типів руху (стан у MovementListFilterMixin)."""
+    списком, серверним пошуком та нескінченною прокруткою. Обрані позиції
+    закріплюються вгорі."""
     return controls.filter_group(
         "Товари в русі",
         rx.popover.root(
@@ -87,20 +144,41 @@ def catalog_filter(State) -> rx.Component:
                         placeholder="Пошук товару",
                         value=State.catalog_filter_search,
                         on_change=State.set_catalog_search,
+                        debounce_timeout=300,
                         width="100%",
                     ),
-                    rx.scroll_area(
+                    infinite_scroll(
                         rx.vstack(
                             rx.foreach(
-                                State.catalog_options_for_filter,
-                                lambda option: _catalog_row(State, option),
+                                State.catalog_filter_pinned,
+                                lambda option: _catalog_row(State, option, selected=True),
+                            ),
+                            rx.cond(
+                                State.catalog_filter_pinned.length() > 0,
+                                rx.divider(),
+                            ),
+                            rx.foreach(
+                                State.catalog_filter_items,
+                                lambda option: _catalog_row(State, option, selected=False),
+                            ),
+                            rx.cond(
+                                State.catalog_filter_empty,
+                                rx.center(
+                                    rx.text("Нічого не знайдено", size="2", color=rx.color("gray", 10)),
+                                    padding="0.75rem 0.5rem",
+                                    width="100%",
+                                ),
+                            ),
+                            rx.cond(
+                                State.catalog_filter_loading,
+                                rx.center(rx.spinner(size="2"), padding="0.5rem", width="100%"),
                             ),
                             spacing="1",
                             width="100%",
+                            align="stretch",
                         ),
-                        type="hover",
-                        scrollbars="vertical",
-                        height="16em",
+                        on_load_more=State.load_more_catalog_filter,
+                        max_height="16rem",
                         width="100%",
                     ),
                     spacing="2",
@@ -109,6 +187,8 @@ def catalog_filter(State) -> rx.Component:
                 width="24em",
                 max_width="90vw",
             ),
+            open=State.catalog_filter_open,
+            on_open_change=State.set_catalog_filter_open,
         ),
     )
 

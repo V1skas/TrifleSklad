@@ -6,7 +6,7 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import MovementDAO, OwnerDAO, ProductCategoryDAO, StorageDAO
+from TrifleSklad.dao_legacy import MovementDAO, OwnerDAO, ProductCategoryDAO
 from TrifleSklad.declared import (
     MovementsType,
     format_amount,
@@ -19,6 +19,7 @@ from TrifleSklad.movement.list_mixin import SCROLL_TOP_SCRIPT
 from TrifleSklad.services.product_catalog import ProductCatalogService
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.app import AppState
+from TrifleSklad.states.lookup_mixin import LOOKUP_ALL, LookupMixin
 from TrifleSklad.utils.clock import now_local
 
 ALL = "all"
@@ -115,7 +116,7 @@ def _format_csv_line(line, divisible: bool, include_title: bool = False) -> list
     return row
 
 
-class CatalogMovementsReportState(AppState):
+class CatalogMovementsReportState(LookupMixin, AppState):
     in_progress: bool = True
 
     # (catalog_id, title, category_title, unit_display, delivered, issued, sold, returned, written_off, last_price, movement_count)
@@ -123,7 +124,6 @@ class CatalogMovementsReportState(AppState):
 
     # Кеші опцій фільтрів.
     list_categories: List[Tuple[str, str]] = []
-    _storages_cache: List[Tuple[str, str]] = []
     list_owners: List[Tuple[str, str]] = []
 
     # Фільтри (внутрішньо "" = без фільтра; селекти показують ALL).
@@ -138,10 +138,6 @@ class CatalogMovementsReportState(AppState):
     filter_accounting: str = ALL
     exclude_canceled: bool = False
     selected_movement_types: List[int] = []
-
-    # Пошук усередині селектів складів (їх може бути багато, зокрема клієнти).
-    search_incoming_storage: str = ""
-    search_destination_storage: str = ""
 
     _current_page: int = 1
     _all_pages: int = 1
@@ -172,9 +168,33 @@ class CatalogMovementsReportState(AppState):
     # перегляду руху (повторний монтаж) зберігає фільтри й відкритий діалог.
     _initialized: bool = False
 
+    def _init_lookup_slots(self):
+        self.lookup_init_slot(
+            "filter_incoming_storage",
+            "storage",
+            selected_id=self.filter_incoming_storage or LOOKUP_ALL,
+            allow_all=True,
+        )
+        self.lookup_init_slot(
+            "filter_destination_storage",
+            "storage",
+            selected_id=self.filter_destination_storage or LOOKUP_ALL,
+            allow_all=True,
+        )
+
+    def on_lookup_selected(self, slot: str, item_id: str):
+        val = "" if item_id in ("", LOOKUP_ALL) else item_id
+        if slot == "filter_incoming_storage":
+            self.filter_incoming_storage = val
+            self._current_page = 1
+            self._reload()
+        elif slot == "filter_destination_storage":
+            self.filter_destination_storage = val
+            self._current_page = 1
+            self._reload()
+
     def _load_filter_options(self):
         self.list_categories = ProductCategoryDAO.get_hierarchy_options()
-        self._storages_cache = [(str(s.id), s.title) for s in StorageDAO.get_all()]
         self.list_owners = [(str(o.id), o.title) for o in OwnerDAO.get_all()]
 
     def _reload(self):
@@ -313,34 +333,12 @@ class CatalogMovementsReportState(AppState):
         return self.filter_category if self.filter_category != "" else ALL
 
     @rx.var
-    def filter_incoming_storage_value(self) -> str:
-        return self.filter_incoming_storage if self.filter_incoming_storage != "" else ALL
-
-    @rx.var
-    def filter_destination_storage_value(self) -> str:
-        return self.filter_destination_storage if self.filter_destination_storage != "" else ALL
-
-    @rx.var
     def filter_incoming_owner_value(self) -> str:
         return self.filter_incoming_owner if self.filter_incoming_owner != "" else ALL
 
     @rx.var
     def filter_destination_owner_value(self) -> str:
         return self.filter_destination_owner if self.filter_destination_owner != "" else ALL
-
-    @rx.var
-    def filtered_incoming_storages(self) -> List[Tuple[str, str]]:
-        term = self.search_incoming_storage.strip().lower()
-        if term == "":
-            return self._storages_cache
-        return [s for s in self._storages_cache if term in s[1].lower()]
-
-    @rx.var
-    def filtered_destination_storages(self) -> List[Tuple[str, str]]:
-        term = self.search_destination_storage.strip().lower()
-        if term == "":
-            return self._storages_cache
-        return [s for s in self._storages_cache if term in s[1].lower()]
 
     @rx.var
     def movement_types_for_filter(self) -> List[Tuple[int, str, bool]]:
@@ -382,8 +380,6 @@ class CatalogMovementsReportState(AppState):
             self.filter_accounting = ALL
             self.exclude_canceled = False
             self.selected_movement_types = []
-            self.search_incoming_storage = ""
-            self.search_destination_storage = ""
             self.is_movements_open = False
             self.movement_rows = []
             self.selected_title = ""
@@ -396,6 +392,7 @@ class CatalogMovementsReportState(AppState):
             self.dialog_written_off = ""
             self.dialog_price_history = ""
 
+        self._init_lookup_slots()
         self._reload()
 
         # Повернення з перегляду руху — відновлюємо відкритий діалог.
@@ -422,18 +419,6 @@ class CatalogMovementsReportState(AppState):
     @rx.event
     def on_change_category(self, value: str):
         self.filter_category = "" if value == ALL else value
-        self._current_page = 1
-        self._reload()
-
-    @rx.event
-    def on_change_incoming_storage(self, value: str):
-        self.filter_incoming_storage = "" if value == ALL else value
-        self._current_page = 1
-        self._reload()
-
-    @rx.event
-    def on_change_destination_storage(self, value: str):
-        self.filter_destination_storage = "" if value == ALL else value
         self._current_page = 1
         self._reload()
 
@@ -479,14 +464,6 @@ class CatalogMovementsReportState(AppState):
         self._reload()
 
     @rx.event
-    def on_change_search_incoming_storage(self, value: str):
-        self.search_incoming_storage = value
-
-    @rx.event
-    def on_change_search_destination_storage(self, value: str):
-        self.search_destination_storage = value
-
-    @rx.event
     def on_change_accounting(self, value: str):
         self.filter_accounting = value
         self._current_page = 1
@@ -505,8 +482,7 @@ class CatalogMovementsReportState(AppState):
         self.filter_accounting = ALL
         self.exclude_canceled = False
         self.selected_movement_types = []
-        self.search_incoming_storage = ""
-        self.search_destination_storage = ""
+        self._init_lookup_slots()
         self._current_page = 1
         self._reload()
 
