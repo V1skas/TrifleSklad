@@ -32,6 +32,14 @@ class PaymentTypeService:
             print(f"[PaymentTypeService][get_by_id][ERROR] {e}")
             raise
 
+    def get_default_id(self) -> Optional[int]:
+        try:
+            with rx.session() as session:
+                return PaymentTypeDao.get_default_id(session)
+        except Exception as e:
+            print(f"[PaymentTypeService][get_default_id][ERROR] {e}")
+            raise
+
     @staticmethod
     def _delete_block_reason(payment_type_id: int, item: PaymentType, session) -> str:
         reasons: List[str] = []

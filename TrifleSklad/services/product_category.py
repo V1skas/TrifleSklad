@@ -98,6 +98,14 @@ class ProductCategoryService:
             print(f"[ProductCategoryService][get_descendant_ids][ERROR] {e}")
             raise
 
+    def get_self_and_descendant_ids(self, category_id: int) -> List[int]:
+        try:
+            with rx.session() as session:
+                return ProductCategoryDao.get_self_and_descendant_ids(category_id, session)
+        except Exception as e:
+            print(f"[ProductCategoryService][get_self_and_descendant_ids][ERROR] {e}")
+            raise
+
     def get_breadcrumb_nodes(self, category_id: int) -> List[Tuple[str, str]]:
         """Ланцюжок [(id_str, title), ...] від кореня до переданої категорії включно."""
         try:

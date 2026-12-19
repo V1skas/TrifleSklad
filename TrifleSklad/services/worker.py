@@ -31,6 +31,14 @@ class WorkerService:
             print(f"[WorkerService][get_by_id][ERROR] {e}")
             raise
 
+    def get_default_id(self) -> Optional[int]:
+        try:
+            with rx.session() as session:
+                return WorkerDao.get_default_id(session)
+        except Exception as e:
+            print(f"[WorkerService][get_default_id][ERROR] {e}")
+            raise
+
     def add_one(self, item: Worker, actor_login: str) -> Worker:
         try:
             with rx.session() as session:

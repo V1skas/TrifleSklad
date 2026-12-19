@@ -48,6 +48,27 @@ class ProductCatalogService:
             print(f"[ProductCatalogService][get_by_id][ERROR] {e}")
             raise
 
+    def get_by_title_and_unit(self, title: str, unit: str) -> Optional[ProductCatalog]:
+        try:
+            with rx.session() as session:
+                item = ProductCatalogDao.get_by_title_and_unit(title, unit, session)
+                if item is not None:
+                    session.expunge(item)
+                return item
+        except Exception as e:
+            print(f"[ProductCatalogService][get_by_title_and_unit][ERROR] {e}")
+            raise
+
+    def get_all_exclude_ids(self, exclude_ids: Sequence[int]) -> Sequence[ProductCatalog]:
+        try:
+            with rx.session() as session:
+                items = ProductCatalogDao.get_all_exclude_ids(exclude_ids, session)
+                session.expunge_all()
+                return items
+        except Exception as e:
+            print(f"[ProductCatalogService][get_all_exclude_ids][ERROR] {e}")
+            raise
+
     def get_list_units(self) -> List[str]:
         try:
             with rx.session() as session:

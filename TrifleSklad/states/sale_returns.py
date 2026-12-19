@@ -9,7 +9,6 @@ from TrifleSklad.dao_legacy import (
     ProductDAO,
     SaleDAO,
     SaleReturnDAO,
-    StorageDAO,
 )
 from TrifleSklad.declared import (
     MovementsStatus,
@@ -23,6 +22,7 @@ from TrifleSklad.models import Movement, Product, SaleReturn
 from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
+from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
 from TrifleSklad.states.lookup_mixin import LookupMixin
@@ -507,7 +507,7 @@ class AddSaleReturnsState(LookupMixin, AppState):
         if self.id_destination_storage == "":
             yield rx.toast.error("Не обрано склад призначення!")
             return
-        if not StorageDAO.is_type(int(self.id_destination_storage), StorageType.WAREHOUSE):
+        if not StorageService().is_type(int(self.id_destination_storage), StorageType.WAREHOUSE):
             yield rx.toast.error("Повертати ТМЦ можна лише на склад!")
             return
 
@@ -805,7 +805,7 @@ class EditSaleReturnsState(FullEditMixin, LookupMixin, AppState):
             return
 
         if self.can_edit_full:
-            if not StorageDAO.is_type(int(self.id_destination_storage), StorageType.WAREHOUSE):
+            if not StorageService().is_type(int(self.id_destination_storage), StorageType.WAREHOUSE):
                 yield rx.toast.error("Повертати ТМЦ можна лише на склад!")
                 return
             selected_ids = [uid for uid, sel in self.selected_units.items() if sel]

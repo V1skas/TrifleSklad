@@ -7,11 +7,8 @@ from TrifleSklad.actions import Action
 from TrifleSklad.dao_legacy import (
     IssueDAO,
     MovementDAO,
-    OwnerDAO,
     ProductDAO,
     RequestDAO,
-    StorageDAO,
-    WorkerDAO,
 )
 from TrifleSklad.declared import (
     MovementsStatus,
@@ -34,6 +31,9 @@ from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
+from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.storage import StorageService
+from TrifleSklad.services.worker import WorkerService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
 from TrifleSklad.states.lookup_mixin import LookupMixin
@@ -299,7 +299,7 @@ class AddIssueState(LookupCreatorsMixin, LookupMixin, AppState):
     expanded_request_positions: Dict[int, bool] = {}
 
     def _load_owners(self):
-        self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
+        self.list_owners = [(item.title, str(item.id)) for item in OwnerService().get_list_items()]
 
     def _init_lookup_slots(self):
         self.lookup_init_slot(
@@ -366,16 +366,16 @@ class AddIssueState(LookupCreatorsMixin, LookupMixin, AppState):
         self._products_selector_state.set_view_mode(False)
         self._products_selector_state.set_require_serial(True)
 
-        default_storage = StorageDAO.get_default_id(StorageType.WAREHOUSE)
+        default_storage = StorageService().get_default_id(StorageType.WAREHOUSE)
         if default_storage is not None:
             self.item.movement.id_incoming_storage = default_storage
             self._products_selector_state.filter_by_storage = default_storage
-        default_owner = OwnerDAO.get_default_id()
+        default_owner = OwnerService().get_default_id()
         if default_owner is not None:
             self.item.movement.id_incoming_owner = default_owner
             self.item.movement.id_destination_owner = default_owner
             self._products_selector_state.filter_by_owner = default_owner
-        default_worker = WorkerDAO.get_default_id()
+        default_worker = WorkerService().get_default_id()
         if default_worker is not None:
             self.item.id_recipient = default_worker
 
@@ -654,10 +654,10 @@ class AddIssueState(LookupCreatorsMixin, LookupMixin, AppState):
             yield rx.toast.error("Не обрано майданчик призначення!")
             return
 
-        if not StorageDAO.is_type(self.item.movement.id_incoming_storage, StorageType.WAREHOUSE):
+        if not StorageService().is_type(self.item.movement.id_incoming_storage, StorageType.WAREHOUSE):
             yield rx.toast.error("Видача можлива лише зі складу!")
             return
-        if not StorageDAO.is_type(
+        if not StorageService().is_type(
             self.item.movement.id_destination_storage,
             (StorageType.TECHNICAL_SITE, StorageType.DEPARTMENT),
         ):
@@ -735,7 +735,7 @@ class EditIssueState(FullEditMixin, LookupMixin, AppState):
     _products_selector_state: Optional[ProductsMovementListState] = None
 
     def _load_owners(self):
-        self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
+        self.list_owners = [(item.title, str(item.id)) for item in OwnerService().get_list_items()]
 
     @rx.event
     async def on_load(self, id: str = ""):
@@ -928,10 +928,10 @@ class EditIssueState(FullEditMixin, LookupMixin, AppState):
             if self.item.movement.id_destination_storage == -1:
                 yield rx.toast.error("Не обрано місце призначення!")
                 return
-            if not StorageDAO.is_type(self.item.movement.id_incoming_storage, StorageType.WAREHOUSE):
+            if not StorageService().is_type(self.item.movement.id_incoming_storage, StorageType.WAREHOUSE):
                 yield rx.toast.error("Видача можлива лише зі складу!")
                 return
-            if not StorageDAO.is_type(
+            if not StorageService().is_type(
                 self.item.movement.id_destination_storage,
                 (StorageType.TECHNICAL_SITE, StorageType.DEPARTMENT),
             ):

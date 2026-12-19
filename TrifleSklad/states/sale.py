@@ -6,12 +6,9 @@ from TrifleSklad import routes
 from TrifleSklad.actions import Action
 from TrifleSklad.dao_legacy import (
     MovementDAO,
-    OwnerDAO,
     ProductDAO,
     RequestDAO,
     SaleDAO,
-    StorageDAO,
-    WorkerDAO,
 )
 from TrifleSklad.declared import (
     MovementsStatus,
@@ -30,6 +27,9 @@ from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
+from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.storage import StorageService
+from TrifleSklad.services.worker import WorkerService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
 from TrifleSklad.states.lookup_mixin import LookupMixin
@@ -340,7 +340,7 @@ class AddSaleState(LookupCreatorsMixin, LookupMixin, AppState):
         ]
 
     def _load_list_owners(self):
-        self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
+        self.list_owners = [(item.title, str(item.id)) for item in OwnerService().get_list_items()]
 
     def _init_lookup_slots(self):
         self.lookup_init_slot(
@@ -482,15 +482,15 @@ class AddSaleState(LookupCreatorsMixin, LookupMixin, AppState):
         self._products_movement_list_state.set_require_price(True)
         self._products_movement_list_state.set_require_serial(True)
 
-        default_storage = StorageDAO.get_default_id(StorageType.WAREHOUSE)
+        default_storage = StorageService().get_default_id(StorageType.WAREHOUSE)
         if default_storage is not None:
             self.id_incoming_storage = str(default_storage)
             self._products_movement_list_state.filter_by_storage = default_storage
-        default_owner = OwnerDAO.get_default_id()
+        default_owner = OwnerService().get_default_id()
         if default_owner is not None:
             self.id_incoming_owner = str(default_owner)
             self._products_movement_list_state.filter_by_owner = default_owner
-        default_worker = WorkerDAO.get_default_id()
+        default_worker = WorkerService().get_default_id()
         if default_worker is not None:
             self.id_responsible = str(default_worker)
         self._init_lookup_slots()
@@ -614,7 +614,7 @@ class AddSaleState(LookupCreatorsMixin, LookupMixin, AppState):
             yield rx.toast.error("Список товарів для продажу порожній!")
             return
 
-        if not StorageDAO.is_type(int(self.id_incoming_storage), StorageType.WAREHOUSE):
+        if not StorageService().is_type(int(self.id_incoming_storage), StorageType.WAREHOUSE):
             yield rx.toast.error("Продаж можливий лише зі складу!")
             return
 
@@ -680,7 +680,7 @@ class EditSaleState(FullEditMixin, LookupMixin, AppState):
     _products_movement_list_state: Optional[ProductsMovementListState] = None
 
     def _load_list_owners(self):
-        self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
+        self.list_owners = [(item.title, str(item.id)) for item in OwnerService().get_list_items()]
 
     def _status_index(self) -> int:
         for index, status_text in enumerate(movements_status_list):
@@ -836,7 +836,7 @@ class EditSaleState(FullEditMixin, LookupMixin, AppState):
             return
 
         if self.can_edit_full:
-            if not StorageDAO.is_type(int(self.id_incoming_storage), StorageType.WAREHOUSE):
+            if not StorageService().is_type(int(self.id_incoming_storage), StorageType.WAREHOUSE):
                 yield rx.toast.error("Продаж можливий лише зі складу!")
                 return
             flag, text, plan = self._products_movement_list_state.collect_unit_plan()

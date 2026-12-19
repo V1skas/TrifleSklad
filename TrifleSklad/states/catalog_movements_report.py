@@ -6,7 +6,7 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import MovementDAO, OwnerDAO, ProductCategoryDAO
+from TrifleSklad.dao_legacy import MovementDAO
 from TrifleSklad.declared import (
     MovementsType,
     format_amount,
@@ -16,7 +16,9 @@ from TrifleSklad.declared import (
     whole_unit_label,
 )
 from TrifleSklad.movement.list_mixin import SCROLL_TOP_SCRIPT
+from TrifleSklad.services.owner import OwnerService
 from TrifleSklad.services.product_catalog import ProductCatalogService
+from TrifleSklad.services.product_category import ProductCategoryService
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.lookup_mixin import LOOKUP_ALL, LookupMixin
@@ -194,8 +196,8 @@ class CatalogMovementsReportState(LookupMixin, ReportDialogReturnMixin, AppState
             self._reload()
 
     def _load_filter_options(self):
-        self.list_categories = ProductCategoryDAO.get_hierarchy_options()
-        self.list_owners = [(str(o.id), o.title) for o in OwnerDAO.get_all()]
+        self.list_categories = ProductCategoryService().get_hierarchy_options()
+        self.list_owners = [(str(o.id), o.title) for o in OwnerService().get_list_items()]
 
     def _reload(self):
         movement_types = self.selected_movement_types or None

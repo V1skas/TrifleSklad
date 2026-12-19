@@ -6,12 +6,10 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import (
-    ProductCategoryDAO,
-    ProductDAO,
-    StorageDAO,
-)
+from TrifleSklad.dao_legacy import ProductDAO
 from TrifleSklad.declared import StorageType, format_amount
+from TrifleSklad.services.product_category import ProductCategoryService
+from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.lookup_mixin import LOOKUP_ALL, LookupMixin
 from TrifleSklad.states.report_dialog_mixin import ReportDialogReturnMixin
@@ -125,12 +123,12 @@ class StockByDateReportState(LookupMixin, ReportDialogReturnMixin, AppState):
             self.filter_storage = "" if item_id in ("", LOOKUP_ALL) else item_id
 
     def _load_filter_options(self):
-        self.list_categories = ProductCategoryDAO.get_hierarchy_options()
+        self.list_categories = ProductCategoryService().get_hierarchy_options()
 
     def _sync_storage_filter(self):
         excluded = self._excluded_types()
         if self.filter_storage != "" and self.filter_storage.isdigit():
-            st_obj = StorageDAO.get_by_id(int(self.filter_storage))
+            st_obj = StorageService().get_by_id(int(self.filter_storage))
             if st_obj is not None and st_obj.type in excluded:
                 self.filter_storage = ""
         if "filter_storage" in self.lookup_slots:

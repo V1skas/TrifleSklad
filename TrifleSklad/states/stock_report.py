@@ -4,13 +4,7 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import (
-    OwnerDAO,
-    ProductCatalogDAO,
-    ProductCategoryDAO,
-    ProductDAO,
-    StorageDAO,
-)
+from TrifleSklad.dao_legacy import ProductDAO
 from TrifleSklad.declared import (
     StorageType,
     format_amount,
@@ -18,6 +12,10 @@ from TrifleSklad.declared import (
     measure_unit,
     whole_unit_label,
 )
+from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.product_catalog import ProductCatalogService
+from TrifleSklad.services.product_category import ProductCategoryService
+from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.lookup_mixin import LOOKUP_ALL, LookupMixin
 from TrifleSklad.states.report_dialog_mixin import ReportDialogReturnMixin
@@ -132,17 +130,17 @@ class StockReportState(LookupMixin, ReportDialogReturnMixin, AppState):
             self._reload()
 
     def _load_filter_options(self):
-        self.list_categories = ProductCategoryDAO.get_hierarchy_options()
-        self.list_owners = [(str(o.id), o.title) for o in OwnerDAO.get_all()]
+        self.list_categories = ProductCategoryService().get_hierarchy_options()
+        self.list_owners = [(str(o.id), o.title) for o in OwnerService().get_list_items()]
 
     def _sync_catalog_filter(self):
         if self.filter_catalog != "" and self.filter_category != "":
             allowed = {
                 str(cid)
-                for cid in ProductCategoryDAO.get_self_and_children_ids(int(self.filter_category))
+                for cid in ProductCategoryService().get_self_and_descendant_ids(int(self.filter_category))
             }
             cat_obj = (
-                ProductCatalogDAO.get_by_id(int(self.filter_catalog))
+                ProductCatalogService().get_by_id(int(self.filter_catalog))
                 if self.filter_catalog.isdigit()
                 else None
             )
@@ -160,7 +158,7 @@ class StockReportState(LookupMixin, ReportDialogReturnMixin, AppState):
     def _sync_storage_filter(self):
         excluded = self._excluded_types()
         if self.filter_storage != "" and self.filter_storage.isdigit():
-            st_obj = StorageDAO.get_by_id(int(self.filter_storage))
+            st_obj = StorageService().get_by_id(int(self.filter_storage))
             if st_obj is not None and st_obj.type in excluded:
                 self.filter_storage = ""
         if "filter_storage" in self.lookup_slots:

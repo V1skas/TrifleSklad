@@ -4,7 +4,7 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import MovementDAO, OwnerDAO, ProductDAO, StorageDAO
+from TrifleSklad.dao_legacy import MovementDAO, ProductDAO
 from TrifleSklad.declared import (
     MovementsStatus,
     MovementsType,
@@ -18,6 +18,8 @@ from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
+from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
 from TrifleSklad.states.lookup_mixin import LookupMixin
@@ -191,7 +193,7 @@ class AddWriteOffState(LookupCreatorsMixin, LookupMixin, AppState):
     _products_movement_list_state: Optional[ProductsMovementListState] = None
 
     def _load_list_owners(self):
-        self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
+        self.list_owners = [(item.title, str(item.id)) for item in OwnerService().get_list_items()]
 
     def _init_lookup_slots(self):
         self.lookup_init_slot(
@@ -234,11 +236,11 @@ class AddWriteOffState(LookupCreatorsMixin, LookupMixin, AppState):
         self._products_movement_list_state.set_view_mode(False)
         self._products_movement_list_state.set_require_serial(True)
 
-        default_storage = StorageDAO.get_default_id(StorageType.WAREHOUSE)
+        default_storage = StorageService().get_default_id(StorageType.WAREHOUSE)
         if default_storage is not None:
             self.id_incoming_storage = str(default_storage)
             self._products_movement_list_state.filter_by_storage = default_storage
-        default_owner = OwnerDAO.get_default_id()
+        default_owner = OwnerService().get_default_id()
         if default_owner is not None:
             self.id_incoming_owner = str(default_owner)
             self._products_movement_list_state.filter_by_owner = default_owner
@@ -335,7 +337,7 @@ class AddWriteOffState(LookupCreatorsMixin, LookupMixin, AppState):
             yield rx.toast.error("Список товарів для списання порожній!")
             return
 
-        if not StorageDAO.is_type(int(self.id_incoming_storage), StorageType.WAREHOUSE):
+        if not StorageService().is_type(int(self.id_incoming_storage), StorageType.WAREHOUSE):
             yield rx.toast.error("Списання можливе лише зі складу!")
             return
 
@@ -391,7 +393,7 @@ class EditWriteOffState(FullEditMixin, LookupMixin, AppState):
     _products_movement_list_state: Optional[ProductsMovementListState] = None
 
     def _load_list_owners(self):
-        self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
+        self.list_owners = [(item.title, str(item.id)) for item in OwnerService().get_list_items()]
 
     @rx.var
     def get_movement_statuses(self) -> List[str]:

@@ -4,7 +4,6 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import StorageDAO
 from TrifleSklad.declared import StorageType, format_amount
 from TrifleSklad.models import ProductCatalog, ProductCategory
 from TrifleSklad.movement.list_mixin import SCROLL_TOP_SCRIPT
@@ -16,6 +15,7 @@ from TrifleSklad.services.catalog_dto import (
     UnitDetailRow,
 )
 from TrifleSklad.services.errors import ServiceError
+from TrifleSklad.services.storage import StorageService
 from TrifleSklad.services.product_catalog import ProductCatalogService
 from TrifleSklad.services.product_category import ProductCategoryService
 from TrifleSklad.services.setting import SettingsService
@@ -1000,7 +1000,7 @@ class ViewProductsState(LookupMixin, CatalogViewMixin, AuditHistoryMixin, AppSta
         if self.item is None:
             return
         if self.units_storage_id != ALL and self.units_storage_id.isdigit():
-            st_obj = StorageDAO.get_by_id(int(self.units_storage_id))
+            st_obj = StorageService().get_by_id(int(self.units_storage_id))
             if st_obj is not None and st_obj.type not in self.selected_storage_types:
                 self.units_storage_id = ALL
         self.lookup_update_filters(

@@ -7,12 +7,6 @@ from TrifleSklad.actions import Action
 from TrifleSklad.dao_legacy import (
     AdmissionDAO,
     MovementDAO,
-    NDSRateDAO,
-    OwnerDAO,
-    PaymentTypeDAO,
-    ProductCatalogDAO,
-    ProductCategoryDAO,
-    StorageDAO,
 )
 from TrifleSklad.declared import (
     MovementsStatus,
@@ -35,6 +29,13 @@ from TrifleSklad.models import (
 )
 from TrifleSklad.movement.inline_creators import LookupCreatorsMixin
 from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
+from TrifleSklad.services.errors import ServiceError
+from TrifleSklad.services.nds_rate import NdsRateService
+from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.payment_type import PaymentTypeService
+from TrifleSklad.services.product_catalog import ProductCatalogService
+from TrifleSklad.services.product_category import ProductCategoryService
+from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
 from TrifleSklad.states.lookup_mixin import LookupMixin
@@ -179,7 +180,7 @@ class MovementProductCatalogAddEditFormState(LookupMixin, rx.State):
 
     def _load_filter_category_options(self):
         self.filter_category_options = [
-            (label, cid) for cid, label in ProductCategoryDAO.get_hierarchy_options()
+            (label, cid) for cid, label in ProductCategoryService().get_hierarchy_options()
         ]
 
     @rx.var
@@ -476,7 +477,7 @@ class MovementProductCatalogAddEditFormState(LookupMixin, rx.State):
     def on_change_id_product_catalog(self, value: str):
         self.id_product_catalog_in_cache = value
         selected = (
-            ProductCatalogDAO.get_by_id(int(value))
+            ProductCatalogService().get_by_id(int(value))
             if value and value.lstrip("-").isdigit()
             else None
         )
@@ -716,8 +717,8 @@ class MovementProductCatalogAddEditFormState(LookupMixin, rx.State):
 
     @rx.event
     def open_create_product(self):
-        self.list_categories = ProductCategoryDAO.get_hierarchy_options()
-        self.units_cache = ProductCatalogDAO.get_list_units()
+        self.list_categories = ProductCategoryService().get_hierarchy_options()
+        self.units_cache = ProductCatalogService().get_list_units()
         self._reset_new_product()
         if self.filter_category != "":
             self.new_id_category = self.filter_category
@@ -789,7 +790,7 @@ class MovementProductCatalogAddEditFormState(LookupMixin, rx.State):
         self.filter_category = category_id
         if catalog_id in self.exclude_products_catalog_list:
             return
-        catalog = ProductCatalogDAO.get_by_id(catalog_id)
+        catalog = ProductCatalogService().get_by_id(catalog_id)
         if catalog is None:
             return
         self.id_product_catalog_in_cache = str(catalog.id)
@@ -815,7 +816,8 @@ class MovementProductCatalogAddEditFormState(LookupMixin, rx.State):
 
     @rx.event
     async def create_product(self):
-        if not (await self.get_state(AppState)).has_permission(Action.PRODUCTS_CREATE):
+        app_state = await self.get_state(AppState)
+        if not app_state.has_permission(Action.PRODUCTS_CREATE):
             return rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
         title = self.new_title.strip()
         if title == "":
@@ -835,7 +837,7 @@ class MovementProductCatalogAddEditFormState(LookupMixin, rx.State):
             return rx.toast.error("Для подільного ТМЦ вкажіть одиницю виміру ємності!")
 
         unit = self.new_unit.strip()
-        existing = ProductCatalogDAO.get_by_title_and_unit(title, unit)
+        existing = ProductCatalogService().get_by_title_and_unit(title, unit)
         if existing is not None:
             self.duplicate_product_id = existing.id
             self.duplicate_product_category_id = (
@@ -864,11 +866,13 @@ class MovementProductCatalogAddEditFormState(LookupMixin, rx.State):
             no_fixed_capacity=self.new_no_fixed_capacity,
             count=0,
         )
-        flag, text, new_id = ProductCatalogDAO.add_one(product)
-        if not flag:
-            return rx.toast.error(text)
+        actor_login = app_state.user.login if app_state.user else ""
+        try:
+            created = ProductCatalogService().add_one(product, actor_login)
+        except ServiceError as e:
+            return rx.toast.error(str(e))
 
-        self._select_catalog_in_line(new_id, str(int(self.new_id_category)))
+        self._select_catalog_in_line(created.id, str(int(self.new_id_category)))
 
         self.is_create_open = False
         self._reset_new_product()
@@ -930,7 +934,8 @@ class MovementProductCatalogAddEditFormState(LookupMixin, rx.State):
 
     @rx.event
     async def create_category(self):
-        if not (await self.get_state(AppState)).has_permission(Action.CATEGORIES_CREATE):
+        app_state = await self.get_state(AppState)
+        if not app_state.has_permission(Action.CATEGORIES_CREATE):
             return rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
 
         title = self.new_category_title.strip()
@@ -941,13 +946,15 @@ class MovementProductCatalogAddEditFormState(LookupMixin, rx.State):
             title=title,
             description=self.new_category_description.strip() or None,
         )
-        flag, text, new_id = ProductCategoryDAO.add_one(category)
-        if not flag:
-            return rx.toast.error(text)
+        actor_login = app_state.user.login if app_state.user else ""
+        try:
+            created = ProductCategoryService().add_one(category, actor_login)
+        except ServiceError as e:
+            return rx.toast.error(str(e))
 
-        self.list_categories = ProductCategoryDAO.get_hierarchy_options()
+        self.list_categories = ProductCategoryService().get_hierarchy_options()
         self._load_filter_category_options()
-        self.new_id_category = str(new_id)
+        self.new_id_category = str(created.id)
         self.is_create_category_open = False
         self._reset_new_category()
         return rx.toast.success("Категорію створено та обрано!")
@@ -1148,15 +1155,15 @@ class AddAdmissionState(LookupCreatorsMixin, LookupMixin, AppState):
         )
 
     def _load_owners(self):
-        self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
+        self.list_owners = [(item.title, str(item.id)) for item in OwnerService().get_list_items()]
 
     def _load_payment_types(self):
         self.list_payment_types = [
-            (item.title, str(item.id)) for item in PaymentTypeDAO.get_all()
+            (item.title, str(item.id)) for item in PaymentTypeService().get_list_items()
         ]
 
     def _load_nds_rates(self):
-        rates = NDSRateDAO.get_all()
+        rates = NdsRateService().get_list_items()
         self.list_nds_rates = [(item.title, str(item.id)) for item in rates]
         self.nds_rates_cache = [(item.id, item.rate) for item in rates]
 
@@ -1215,17 +1222,17 @@ class AddAdmissionState(LookupCreatorsMixin, LookupMixin, AppState):
         self._load_payment_types()
         self._load_nds_rates()
 
-        default_storage = StorageDAO.get_default_id(StorageType.WAREHOUSE)
+        default_storage = StorageService().get_default_id(StorageType.WAREHOUSE)
         if default_storage is not None:
             self.item.movement.id_destination_storage = default_storage
-        default_owner = OwnerDAO.get_default_id()
+        default_owner = OwnerService().get_default_id()
         if default_owner is not None:
             self.item.movement.id_destination_owner = default_owner
-        default_payment = PaymentTypeDAO.get_default_id()
+        default_payment = PaymentTypeService().get_default_id()
         if default_payment is not None:
             self.item.id_payment_type = default_payment
         if self.item.id_nds_rate is None:
-            default_nds_rate = NDSRateDAO.get_default_id()
+            default_nds_rate = NdsRateService().get_default_id()
             if default_nds_rate is not None:
                 self.item.id_nds_rate = default_nds_rate
         self._init_lookup_slots()
@@ -1579,15 +1586,15 @@ class EditAdmissionState(FullEditMixin, LookupMixin, AppState):
     removed_line_ids: List[int] = []
 
     def _load_owners(self):
-        self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
+        self.list_owners = [(item.title, str(item.id)) for item in OwnerService().get_list_items()]
 
     def _load_payment_types(self):
         self.list_payment_types = [
-            (item.title, str(item.id)) for item in PaymentTypeDAO.get_all()
+            (item.title, str(item.id)) for item in PaymentTypeService().get_list_items()
         ]
 
     def _load_nds_rates(self):
-        rates = NDSRateDAO.get_all()
+        rates = NdsRateService().get_list_items()
         self.list_nds_rates = [(item.title, str(item.id)) for item in rates]
         self.nds_rates_cache = [(item.id, item.rate) for item in rates]
 

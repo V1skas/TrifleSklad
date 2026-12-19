@@ -4,7 +4,7 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import MovementDAO, OwnerDAO, ProductDAO, StorageDAO
+from TrifleSklad.dao_legacy import MovementDAO, ProductDAO
 from TrifleSklad.declared import (
     MovementsStatus,
     MovementsType,
@@ -18,6 +18,8 @@ from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
+from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
 from TrifleSklad.states.lookup_mixin import LookupMixin
@@ -207,7 +209,7 @@ class AddMovementsState(LookupCreatorsMixin, LookupMixin, AppState):
     _products_movement_list_state: Optional[ProductsMovementListState] = None
 
     def _load_list_owners(self):
-        self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
+        self.list_owners = [(item.title, str(item.id)) for item in OwnerService().get_list_items()]
 
     def _init_lookup_slots(self):
         self.lookup_init_slot(
@@ -264,11 +266,11 @@ class AddMovementsState(LookupCreatorsMixin, LookupMixin, AppState):
         self._products_movement_list_state.set_view_mode(False)
         self._products_movement_list_state.set_show_serial(True)
 
-        default_storage = StorageDAO.get_default_id(StorageType.WAREHOUSE)
+        default_storage = StorageService().get_default_id(StorageType.WAREHOUSE)
         if default_storage is not None:
             self.id_incoming_storage = str(default_storage)
             self._products_movement_list_state.filter_by_storage = default_storage
-        default_owner = OwnerDAO.get_default_id()
+        default_owner = OwnerService().get_default_id()
         if default_owner is not None:
             self.id_incoming_owner = str(default_owner)
             self.id_destination_owner = str(default_owner)
@@ -383,8 +385,8 @@ class AddMovementsState(LookupCreatorsMixin, LookupMixin, AppState):
         if self.id_destination_owner == "":
             yield rx.toast.error("Не обрано власника призначення!")
             return
-        if not StorageDAO.is_type(int(self.id_incoming_storage), StorageType.WAREHOUSE) \
-                or not StorageDAO.is_type(int(self.id_destination_storage), StorageType.WAREHOUSE):
+        if not StorageService().is_type(int(self.id_incoming_storage), StorageType.WAREHOUSE) \
+                or not StorageService().is_type(int(self.id_destination_storage), StorageType.WAREHOUSE):
             yield rx.toast.error("Переміщення можливе лише між складами!")
             return
         if self._products_movement_list_state is None or len(self._products_movement_list_state.items) == 0:
@@ -453,7 +455,7 @@ class EditMovementsState(FullEditMixin, LookupMixin, AppState):
     _products_movement_list_state: Optional[ProductsMovementListState] = None
 
     def _load_list_owners(self):
-        self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
+        self.list_owners = [(item.title, str(item.id)) for item in OwnerService().get_list_items()]
 
     def _status_index(self) -> int:
         for index, status_text in enumerate(movements_status_list):
@@ -599,10 +601,10 @@ class EditMovementsState(FullEditMixin, LookupMixin, AppState):
             return
 
         if self.can_edit_full:
-            if not StorageDAO.is_type(int(self.id_incoming_storage), StorageType.WAREHOUSE):
+            if not StorageService().is_type(int(self.id_incoming_storage), StorageType.WAREHOUSE):
                 yield rx.toast.error("Переміщення можливе лише між складами!")
                 return
-            if not StorageDAO.is_type(int(self.id_destination_storage), StorageType.WAREHOUSE):
+            if not StorageService().is_type(int(self.id_destination_storage), StorageType.WAREHOUSE):
                 yield rx.toast.error("Переміщення можливе лише між складами!")
                 return
             flag, text, plan = self._products_movement_list_state.collect_unit_plan()

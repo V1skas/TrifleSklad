@@ -5,7 +5,7 @@ from sqlmodel import SQLModel
 from TrifleSklad import models
 from TrifleSklad.dao.product_catalog import ProductCatalogDao
 from TrifleSklad.dao.product_category import ProductCategoryDao
-from TrifleSklad.dao_legacy import ProductCategoryDAO, ProductDAO
+from TrifleSklad.dao_legacy import ProductDAO
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.product_category import ProductCategoryService
 from tests.conftest import make_unit
@@ -57,7 +57,7 @@ def test_recursive_category_filtering_and_cascade_options(session, rx_session, p
     assert [i.id for i in items_root] == [p_deep.id]
 
     assert ProductCatalogDao.get_count_with_search(session, category_id=str(lvl1.id)) == 1
-    assert set(ProductCategoryDAO.get_self_and_children_ids(root.id)) == {
+    assert set(svc.get_self_and_descendant_ids(root.id)) == {
         root.id,
         lvl1.id,
         lvl2.id,

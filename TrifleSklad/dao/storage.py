@@ -1,5 +1,5 @@
 import math
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 from sqlalchemy import case, exists, or_
 from sqlalchemy.orm import aliased, joinedload, selectinload
@@ -42,6 +42,24 @@ class StorageDao:
         if not with_del:
             statement = statement.where(Storage.is_deleted == False)
         return session.exec(statement).unique().one_or_none()
+
+    @staticmethod
+    def get_all_by_type(
+        type: int, session: Session, with_del: bool = False
+    ) -> Sequence[Storage]:
+        return StorageDao.get_all(session, with_del=with_del, type_in=[type])
+
+    @staticmethod
+    def is_type(id: int, types: Union[int, Sequence[int]], session: Session) -> bool:
+        if isinstance(types, int):
+            types = (types,)
+        statement = (
+            select(Storage.type)
+            .where(Storage.id == id)
+            .where(Storage.is_deleted == False)
+        )
+        storage_type = session.exec(statement).one_or_none()
+        return storage_type is not None and storage_type in types
 
     @staticmethod
     def get_default_id(type: int, session: Session) -> Optional[int]:

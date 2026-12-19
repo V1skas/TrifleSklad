@@ -22,7 +22,6 @@ from TrifleSklad.dao_legacy import (
     ClientIssueDAO,
     IssueDAO,
     MovementDAO,
-    ProductCatalogDAO,
     ProductDAO,
     SaleDAO,
     SaleReturnDAO,
@@ -66,8 +65,8 @@ def test_case_insensitive_catalog_and_contract_search(rx_session, session, place
     assert len(res1_lower) == 1 and res1_lower[0].id == cat1.id
     assert len(res1_upper) == 1 and res1_upper[0].id == cat1.id
 
-    _, res3_lower = ProductCatalogDAO.get_all_with_relationships_by_page(search_str="їжак")
-    _, res3_upper = ProductCatalogDAO.get_all_with_relationships_by_page(search_str="ЇЖАК")
+    _, res3_lower = ProductCatalogDao.get_page(session, search_str="їжак")
+    _, res3_upper = ProductCatalogDao.get_page(session, search_str="ЇЖАК")
     assert len(res3_lower) == 1 and res3_lower[0].id == cat3.id
     assert len(res3_upper) == 1 and res3_upper[0].id == cat3.id
 

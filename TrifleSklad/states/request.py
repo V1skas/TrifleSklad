@@ -6,13 +6,9 @@ import TrifleSklad.routes as routes
 from TrifleSklad.actions import Action as ActionEnum
 from TrifleSklad.dao_legacy import (
     IssueDAO,
-    OwnerDAO,
-    ProductCatalogDAO,
-    ProductCategoryDAO,
     ProductDAO,
     RequestDAO,
     SaleDAO,
-    StorageDAO,
 )
 from TrifleSklad.declared import (
     MovementsStatus,
@@ -35,7 +31,11 @@ from TrifleSklad.models import (
     RequestProductsCatalog,
 )
 from TrifleSklad.movement.products.backend import ProductsMovementListState
+from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.product_catalog import ProductCatalogService
+from TrifleSklad.services.product_category import ProductCategoryService
 from TrifleSklad.services.setting import SettingsService
+from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
 from TrifleSklad.states.lookup_mixin import LOOKUP_ALL, LookupMixin
@@ -398,7 +398,7 @@ class _RequestFormState(LookupMixin, rx.State, mixin=True):
             return self.set_new_position_catalog(item_id)
 
     def _load_form_lists(self):
-        categories = ProductCategoryDAO.get_all()
+        categories = ProductCategoryService().get_list_items()
         self.list_categories = sorted(
             [(c.title, str(c.id)) for c in categories],
             key=lambda c: c[0].lower(),
@@ -717,7 +717,7 @@ class _RequestFormState(LookupMixin, rx.State, mixin=True):
             units = ProductDAO.get_available_on_warehouses_by_catalog(cid)
             info = self._catalog_info.get(cid)
             if info is None:
-                cat_obj = ProductCatalogDAO.get_by_id(cid)
+                cat_obj = ProductCatalogService().get_by_id(cid)
                 if cat_obj is not None:
                     info = (
                         cat_obj.divisible,
@@ -867,7 +867,7 @@ class _RequestFormState(LookupMixin, rx.State, mixin=True):
 
         title = self._catalog_titles.get(catalog_id, "")
         if not title:
-            cat_obj = ProductCatalogDAO.get_by_id(catalog_id)
+            cat_obj = ProductCatalogService().get_by_id(catalog_id)
             if cat_obj is not None:
                 title = cat_obj.title
                 self._catalog_titles[catalog_id] = title
@@ -1336,7 +1336,7 @@ class ProcessRequestsState(LookupMixin, AppState):
         self.id_incoming_storage = ""
         self.id_incoming_owner = ""
         self.id_responsible = ""
-        self.list_owners = [(o.title, str(o.id)) for o in OwnerDAO.get_all()]
+        self.list_owners = [(o.title, str(o.id)) for o in OwnerService().get_list_items()]
 
         self._products_state = await self.get_state(ProductsMovementListState)
         self._products_state.items = []
@@ -1418,10 +1418,10 @@ class ProcessRequestsState(LookupMixin, AppState):
             return
 
         # Серверна перевірка типів місць: рух лише зі складу; видача — на площадку/відділ.
-        if not StorageDAO.is_type(int(self.id_incoming_storage), StorageType.WAREHOUSE):
+        if not StorageService().is_type(int(self.id_incoming_storage), StorageType.WAREHOUSE):
             yield rx.toast.error("Рух можливий лише зі складу!")
             return
-        if self.is_issue and not StorageDAO.is_type(
+        if self.is_issue and not StorageService().is_type(
             self.item.id_destination_storage, (StorageType.TECHNICAL_SITE, StorageType.DEPARTMENT)
         ):
             yield rx.toast.error("Видача можлива лише на площадку або відділ!")

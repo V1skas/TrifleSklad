@@ -12,11 +12,7 @@ from TrifleSklad import routes
 from TrifleSklad.actions import Action
 from TrifleSklad.dao_legacy import (
     MovementDAO,
-    NDSRateDAO,
-    OwnerDAO,
-    PaymentTypeDAO,
     PostingDAO,
-    StorageDAO,
 )
 from TrifleSklad.declared import (
     MovementsStatus,
@@ -28,6 +24,10 @@ from TrifleSklad.declared import (
 from TrifleSklad.models import Movement, MovementProductsCatalog, Posting
 from TrifleSklad.movement.inline_creators import LookupCreatorsMixin
 from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
+from TrifleSklad.services.nds_rate import NdsRateService
+from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.payment_type import PaymentTypeService
+from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.admission import (
     MovementProductCatalogAddEditFormState,
     MovementProductCatalogDetailedViewState,
@@ -89,16 +89,16 @@ class _PostingLookupsMixin(rx.State, mixin=True):
     nds_rates_cache: List[Tuple[int, float]] = []
 
     def _load_owners(self):
-        self.list_owners = [(item.title, str(item.id)) for item in OwnerDAO.get_all()]
+        self.list_owners = [(item.title, str(item.id)) for item in OwnerService().get_list_items()]
 
     def _load_payment_types(self):
         self.list_payment_types = [
             (NONE_LABEL, NONE_VALUE),
-            *[(item.title, str(item.id)) for item in PaymentTypeDAO.get_all()],
+            *[(item.title, str(item.id)) for item in PaymentTypeService().get_list_items()],
         ]
 
     def _load_nds_rates(self):
-        rates = NDSRateDAO.get_all()
+        rates = NdsRateService().get_list_items()
         self.list_nds_rates = [(item.title, str(item.id)) for item in rates]
         self.nds_rates_cache = [(item.id, item.rate) for item in rates]
 
@@ -298,13 +298,13 @@ class AddPostingState(_PostingLookupsMixin, LookupCreatorsMixin, LookupMixin, Ap
 
         self._load_all_lookups()
 
-        default_storage = StorageDAO.get_default_id(StorageType.WAREHOUSE)
+        default_storage = StorageService().get_default_id(StorageType.WAREHOUSE)
         if default_storage is not None:
             self.item.movement.id_destination_storage = default_storage
-        default_owner = OwnerDAO.get_default_id()
+        default_owner = OwnerService().get_default_id()
         if default_owner is not None:
             self.item.movement.id_destination_owner = default_owner
-        default_nds_rate = NDSRateDAO.get_default_id()
+        default_nds_rate = NdsRateService().get_default_id()
         if default_nds_rate is not None:
             self.item.id_nds_rate = default_nds_rate
         self._init_lookup_slots()

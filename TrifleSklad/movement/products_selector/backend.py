@@ -2,9 +2,10 @@ from typing import Dict, List, Tuple
 
 import reflex as rx
 
-from TrifleSklad.dao_legacy import ProductCatalogDAO, ProductDAO
+from TrifleSklad.dao_legacy import ProductDAO
 from TrifleSklad.declared import format_amount, measure_unit, whole_unit_label
 from TrifleSklad.models import Product
+from TrifleSklad.services.product_catalog import ProductCatalogService
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.lookup_mixin import LookupMixin
 
@@ -253,7 +254,7 @@ class ProductsSelectorState(LookupMixin, rx.State):
             self.sel_unit = ""
             self.sel_capacity_unit = ""
             return
-        catalog = ProductCatalogDAO.get_by_id(catalog_id)
+        catalog = ProductCatalogService().get_by_id(catalog_id)
         if catalog is None:
             self.sel_divisible = False
             self.sel_capacity = 0

@@ -1,4 +1,4 @@
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple, Union
 
 import reflex as rx
 
@@ -46,6 +46,25 @@ class StorageService:
                 return item
         except Exception as e:
             print(f"[StorageService][get_by_id][ERROR] {e}")
+            raise
+
+    def get_all_by_type(self, type: int) -> Sequence[Storage]:
+        return self.get_list_items(type_in=[type])
+
+    def get_default_id(self, type: int) -> Optional[int]:
+        try:
+            with rx.session() as session:
+                return StorageDao.get_default_id(type, session)
+        except Exception as e:
+            print(f"[StorageService][get_default_id][ERROR] {e}")
+            raise
+
+    def is_type(self, id: int, types: Union[int, Sequence[int]]) -> bool:
+        try:
+            with rx.session() as session:
+                return StorageDao.is_type(id, types, session)
+        except Exception as e:
+            print(f"[StorageService][is_type][ERROR] {e}")
             raise
 
     def get_storage_page(

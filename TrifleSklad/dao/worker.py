@@ -21,6 +21,15 @@ class WorkerDao:
         return session.exec(statement).one_or_none()
 
     @staticmethod
+    def get_default_id(session: Session) -> Optional[int]:
+        statement = (
+            select(Worker.id)
+            .where(Worker.is_default == True)
+            .where(Worker.is_deleted == False)
+        )
+        return session.exec(statement).first()
+
+    @staticmethod
     def exists_by_fio(fio: str, session: Session, exclude_id: Optional[int] = None) -> bool:
         statement = select(Worker).where(Worker.fio == fio).where(Worker.is_deleted == False)
         if exclude_id is not None:

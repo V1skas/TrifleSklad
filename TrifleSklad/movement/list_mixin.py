@@ -2,16 +2,14 @@ from typing import ClassVar, Dict, List, Tuple
 
 import reflex as rx
 
-from TrifleSklad.dao_legacy import (
-    OwnerDAO,
-    ProductCategoryDAO,
-)
 from TrifleSklad.declared import movements_status_list
 from TrifleSklad.services.lookup_service import (
     DEFAULT_LOOKUP_LIMIT,
     LookupOption,
     LookupService,
 )
+from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.product_category import ProductCategoryService
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.utils.clock import now_local
 
@@ -206,9 +204,9 @@ class MovementListFilterMixin(rx.State, mixin=True):
         return self.filter_date_to if self.filter_date_enabled else ""
 
     def _load_filter_options(self) -> None:
-        self.list_owners = [(o.title, str(o.id)) for o in OwnerDAO.get_all()]
+        self.list_owners = [(o.title, str(o.id)) for o in OwnerService().get_list_items()]
         self.list_categories = [
-            (label, cid) for cid, label in ProductCategoryDAO.get_hierarchy_options()
+            (label, cid) for cid, label in ProductCategoryService().get_hierarchy_options()
         ]
 
     def _load_section_filter_options(self) -> None:

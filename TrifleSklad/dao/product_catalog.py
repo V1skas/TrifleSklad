@@ -30,6 +30,25 @@ class ProductCatalogDao:
         return session.exec(statement).unique().one_or_none()
 
     @staticmethod
+    def get_by_title_and_unit(title: str, unit: str, session: Session) -> Optional[ProductCatalog]:
+        statement = (
+            select(ProductCatalog)
+            .where(ProductCatalog.title == title)
+            .where(ProductCatalog.unit == unit)
+            .where(ProductCatalog.is_deleted == False)
+        )
+        return session.exec(statement).one_or_none()
+
+    @staticmethod
+    def get_all_exclude_ids(
+        exclude_ids: Sequence[int], session: Session
+    ) -> Sequence[ProductCatalog]:
+        statement = select(ProductCatalog).where(ProductCatalog.is_deleted == False)
+        if exclude_ids:
+            statement = statement.where(ProductCatalog.id.not_in(exclude_ids))
+        return session.exec(statement).all()
+
+    @staticmethod
     def exists_by_title_unit(title: str, unit: str, session: Session, exclude_id: Optional[int] = None) -> bool:
         statement = (
             select(ProductCatalog)

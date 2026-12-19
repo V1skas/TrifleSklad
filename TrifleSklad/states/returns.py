@@ -4,7 +4,7 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import MovementDAO, ProductDAO, StorageDAO
+from TrifleSklad.dao_legacy import MovementDAO, ProductDAO
 from TrifleSklad.declared import (
     MovementsStatus,
     MovementsType,
@@ -18,6 +18,7 @@ from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
+from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
 from TrifleSklad.states.lookup_mixin import LookupMixin
@@ -263,7 +264,7 @@ class AddReturnsState(LookupCreatorsMixin, LookupMixin, AppState):
         self._products_movement_list_state.set_require_owner(False)
         self._products_movement_list_state.set_show_excluded(True)
 
-        default_storage = StorageDAO.get_default_id(StorageType.WAREHOUSE)
+        default_storage = StorageService().get_default_id(StorageType.WAREHOUSE)
         if default_storage is not None:
             self.id_destination_storage = str(default_storage)
         self._init_lookup_slots()
@@ -347,13 +348,13 @@ class AddReturnsState(LookupCreatorsMixin, LookupMixin, AppState):
             yield rx.toast.error("Список товарів для повернення порожній!")
             return
 
-        if not StorageDAO.is_type(
+        if not StorageService().is_type(
             int(self.id_incoming_storage),
             (StorageType.TECHNICAL_SITE, StorageType.DEPARTMENT, StorageType.CLIENT),
         ):
             yield rx.toast.error("Повернення можливе лише з площадки, відділу або клієнта!")
             return
-        if not StorageDAO.is_type(int(self.id_destination_storage), StorageType.WAREHOUSE):
+        if not StorageService().is_type(int(self.id_destination_storage), StorageType.WAREHOUSE):
             yield rx.toast.error("Повертати ТМЦ можна лише на склад!")
             return
 
@@ -532,13 +533,13 @@ class EditReturnsState(FullEditMixin, LookupMixin, AppState):
             return
 
         if self.can_edit_full:
-            if not StorageDAO.is_type(
+            if not StorageService().is_type(
                 int(self.id_incoming_storage),
                 (StorageType.TECHNICAL_SITE, StorageType.DEPARTMENT, StorageType.CLIENT),
             ):
                 yield rx.toast.error("Повернення можливе лише з площадки, відділу або клієнта!")
                 return
-            if not StorageDAO.is_type(int(self.id_destination_storage), StorageType.WAREHOUSE):
+            if not StorageService().is_type(int(self.id_destination_storage), StorageType.WAREHOUSE):
                 yield rx.toast.error("Повертати ТМЦ можна лише на склад!")
                 return
             flag, text, plan = self._products_movement_list_state.collect_unit_plan()

@@ -17,16 +17,15 @@ from typing import List, Tuple
 import reflex as rx
 
 from TrifleSklad.actions import Action as ActionEnum
-from TrifleSklad.dao_legacy import (
-    NDSRateDAO,
-    OwnerDAO,
-    PaymentTypeDAO,
-    StorageDAO,
-    SupplierDAO,
-    WorkerDAO,
-)
 from TrifleSklad.declared import StorageType, storage_type_list
-from TrifleSklad.models import NDSRate, Owner, PaymentType, Storage, Supplier
+from TrifleSklad.models import NDSRate, Owner, PaymentType, Storage, Supplier, Worker
+from TrifleSklad.services.errors import ServiceError
+from TrifleSklad.services.nds_rate import NdsRateService
+from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.payment_type import PaymentTypeService
+from TrifleSklad.services.storage import StorageService
+from TrifleSklad.services.supplier import SupplierService
+from TrifleSklad.services.worker import WorkerService
 from TrifleSklad.states.app import AppState
 
 
@@ -109,11 +108,12 @@ class LookupCreatorsMixin(rx.State, mixin=True):
             contact_phone=self.sup_contact_phone.strip(),
             edrpou=self.sup_edrpou.strip(),
         )
-        flag, text, new_id = SupplierDAO.add_one(supplier, app_state.user.login)
-        if not flag:
-            return rx.toast.error(text)
+        try:
+            created = SupplierService().add_one(supplier, app_state.user.login)
+        except ServiceError as e:
+            return rx.toast.error(str(e))
         self.supplier_create_open = False
-        self._after_create_supplier(new_id)
+        self._after_create_supplier(created.id)
         return rx.toast.success("Постачальника створено та обрано!")
 
     # ──────────────────────────────────────────────────────────────────────
@@ -162,11 +162,12 @@ class LookupCreatorsMixin(rx.State, mixin=True):
             title=self.owner_title.strip(),
             description=self.owner_description.strip() or None,
         )
-        flag, text, new_id = OwnerDAO.add_one(owner, app_state.user.login)
-        if not flag:
-            return rx.toast.error(text)
+        try:
+            created = OwnerService().add_one(owner, app_state.user.login)
+        except ServiceError as e:
+            return rx.toast.error(str(e))
         self.owner_create_open = False
-        self._after_create_owner(new_id)
+        self._after_create_owner(created.id)
         return rx.toast.success("Власника створено та обрано!")
 
     # ──────────────────────────────────────────────────────────────────────
@@ -211,11 +212,12 @@ class LookupCreatorsMixin(rx.State, mixin=True):
             title=self.pt_title.strip(),
             description=self.pt_description.strip() or None,
         )
-        flag, text, new_id = PaymentTypeDAO.add_one(payment_type, app_state.user.login)
-        if not flag:
-            return rx.toast.error(text)
+        try:
+            created = PaymentTypeService().add_one(payment_type, app_state.user.login)
+        except ServiceError as e:
+            return rx.toast.error(str(e))
         self.payment_type_create_open = False
-        self._after_create_payment_type(new_id)
+        self._after_create_payment_type(created.id)
         return rx.toast.success("Тип оплати створено та обрано!")
 
     # ──────────────────────────────────────────────────────────────────────
@@ -271,11 +273,12 @@ class LookupCreatorsMixin(rx.State, mixin=True):
             rate=rate,
             description=self.nds_description.strip() or None,
         )
-        flag, text, new_id = NDSRateDAO.add_one(nds_rate, app_state.user.login)
-        if not flag:
-            return rx.toast.error(text)
+        try:
+            created = NdsRateService().add_one(nds_rate, app_state.user.login)
+        except ServiceError as e:
+            return rx.toast.error(str(e))
         self.nds_rate_create_open = False
-        self._after_create_nds_rate(new_id)
+        self._after_create_nds_rate(created.id)
         return rx.toast.success("Ставку ПДВ створено та обрано!")
 
     # ──────────────────────────────────────────────────────────────────────
@@ -328,19 +331,18 @@ class LookupCreatorsMixin(rx.State, mixin=True):
             return rx.toast.error("У Вас немає дозволу на виконання цієї дії!")
         if self.wrk_fio.strip() == "":
             return rx.toast.error("Вкажіть ПІБ співробітника!")
-        flag, text, new_id = WorkerDAO.add_one(
-            {
-                "fio": self.wrk_fio.strip(),
-                "phone_number": self.wrk_phone_number.strip() or None,
-                "email": self.wrk_email.strip() or None,
-                "position": self.wrk_position.strip() or None,
-            },
-            app_state.user.login,
+        worker = Worker(
+            fio=self.wrk_fio.strip(),
+            phone_number=self.wrk_phone_number.strip() or None,
+            email=self.wrk_email.strip() or None,
+            position=self.wrk_position.strip() or None,
         )
-        if not flag:
-            return rx.toast.error(text)
+        try:
+            created = WorkerService().add_one(worker, app_state.user.login)
+        except ServiceError as e:
+            return rx.toast.error(str(e))
         self.worker_create_open = False
-        self._after_create_worker(new_id)
+        self._after_create_worker(created.id)
         return rx.toast.success("Співробітника створено та обрано!")
 
     # ──────────────────────────────────────────────────────────────────────
@@ -438,9 +440,10 @@ class LookupCreatorsMixin(rx.State, mixin=True):
             address=self.st_address.strip(),
             id_responsible=int(resp_raw),
         )
-        flag, text, new_id = StorageDAO.add_one(storage, app_state.user.login)
-        if not flag:
-            return rx.toast.error(text)
+        try:
+            created = StorageService().add_one(storage, app_state.user.login)
+        except ServiceError as e:
+            return rx.toast.error(str(e))
         self.storage_create_open = False
-        self._after_create_storage(new_id)
+        self._after_create_storage(created.id)
         return rx.toast.success("Місце зберігання створено та обрано!")

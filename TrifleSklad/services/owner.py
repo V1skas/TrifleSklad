@@ -44,6 +44,14 @@ class OwnerService:
             print(f"[OwnerService][get_by_id][ERROR] {e}")
             raise
 
+    def get_default_id(self) -> Optional[int]:
+        try:
+            with rx.session() as session:
+                return OwnerDao.get_default_id(session)
+        except Exception as e:
+            print(f"[OwnerService][get_default_id][ERROR] {e}")
+            raise
+
     def get_page_with_stats(
         self,
         *,

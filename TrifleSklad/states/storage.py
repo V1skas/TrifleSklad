@@ -4,7 +4,6 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import WorkerDAO
 from TrifleSklad.declared import StorageType, storage_type_list
 from TrifleSklad.models import Storage
 from TrifleSklad.movement.list_mixin import SCROLL_TOP_SCRIPT
@@ -12,6 +11,7 @@ from TrifleSklad.services.catalog_dto import StorageRow
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.services.storage import StorageService
+from TrifleSklad.services.worker import WorkerService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
 from TrifleSklad.states.catalog_inspector_mixin import (
@@ -354,7 +354,7 @@ class AddStorageState(LookupMixin, AppState):
         if not self.item.type or self.item.type <= 0:
             yield rx.toast.warning("Оберіть тип!")
             return
-        if not self.item.id_responsible or WorkerDAO.get_by_id(str(self.item.id_responsible)) is None:
+        if not self.item.id_responsible or WorkerService().get_by_id(int(self.item.id_responsible)) is None:
             yield rx.toast.warning("Відповідальний вказаний некоректно!")
             return
         try:
@@ -461,7 +461,7 @@ class EditStorageState(LookupMixin, AppState):
         if not self.item.type or self.item.type <= 0:
             yield rx.toast.warning("Оберіть тип!")
             return
-        if not self.item.id_responsible or WorkerDAO.get_by_id(str(self.item.id_responsible)) is None:
+        if not self.item.id_responsible or WorkerService().get_by_id(int(self.item.id_responsible)) is None:
             yield rx.toast.warning("Відповідальний вказаний некоректно!")
             return
         try:
