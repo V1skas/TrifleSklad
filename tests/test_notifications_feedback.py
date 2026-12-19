@@ -41,9 +41,12 @@ class _FakeHttpResponse:
 def test_changelog_structure():
     assert len(CHANGELOG) >= 3
     assert LATEST_VERSION == CHANGELOG[0].version
-    assert CHANGELOG[0].version == "0.5.2"
-    assert CHANGELOG[0].date == "2026-12-19"
+    assert CHANGELOG[0].version == "0.5.3"
+    assert CHANGELOG[0].date == "2026-12-20"
     assert len(CHANGELOG[0].changes) >= 1
+    v052 = next((e for e in CHANGELOG if e.version == "0.5.2"), None)
+    assert v052 is not None
+    assert v052.date == "2026-12-19"
     v051 = next((e for e in CHANGELOG if e.version == "0.5.1"), None)
     assert v051 is not None
     assert v051.date == "2026-12-17"
