@@ -3,7 +3,7 @@ from typing import Tuple
 import reflex as rx
 
 from TrifleSklad.declared.changelog import CHANGELOG, ChangeGroup, ReleaseEntry
-from TrifleSklad.state import AppState
+from TrifleSklad.states.app import AppState
 from TrifleSklad.states.header_dialogs import HeaderDialogsState
 from TrifleSklad.views.templates import controls
 

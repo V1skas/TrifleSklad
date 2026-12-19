@@ -8,7 +8,7 @@
 
 import reflex as rx
 
-from TrifleSklad.state import AppState
+from TrifleSklad.states.app import AppState
 from TrifleSklad.views.templates import controls
 
 

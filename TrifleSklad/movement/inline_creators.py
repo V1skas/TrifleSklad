@@ -27,7 +27,7 @@ from TrifleSklad.dao_legacy import (
 )
 from TrifleSklad.declared import StorageType, storage_type_list
 from TrifleSklad.models import NDSRate, Owner, PaymentType, Storage, Supplier
-from TrifleSklad.state import AppState
+from TrifleSklad.states.app import AppState
 
 
 class LookupCreatorsMixin(rx.State, mixin=True):

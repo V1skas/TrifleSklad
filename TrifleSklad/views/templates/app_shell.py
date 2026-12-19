@@ -1,7 +1,7 @@
 import reflex as rx
 from reflex.app import default_overlay_component
 
-from TrifleSklad.state import AppState
+from TrifleSklad.states.app import AppState
 from TrifleSklad.views.templates.layouts import active_section_sidebar, header
 
 

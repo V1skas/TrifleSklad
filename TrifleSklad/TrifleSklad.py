@@ -3,7 +3,8 @@
 import reflex as rx
 
 from rxconfig import config
-from TrifleSklad import frontend, routes, state
+from TrifleSklad import frontend, routes
+from TrifleSklad.states.app import AppState
 from TrifleSklad.views.templates.app_shell import app_shell_wrap, content_area_wrap, overlay_wrap
 from TrifleSklad.states.catalog_hub import CatalogHubState
 from TrifleSklad.views import catalog_hub as catalog_hub_views
@@ -197,7 +198,7 @@ app.add_page(profile_views.profile_page, route=routes.PROFILE, on_load=ProfileSt
 app.add_page(
     frontend.auth_page,
     route=routes.LOGIN,
-    on_load=[state.AppState.check_params, AuthState.load_remembered],
+    on_load=[AppState.check_params, AuthState.load_remembered],
 )
 
 # Заглушки коренів розділів — щоб клік по пункту навбару не впирався у 404.

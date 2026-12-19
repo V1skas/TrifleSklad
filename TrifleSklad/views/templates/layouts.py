@@ -3,7 +3,7 @@ from typing import List, Optional
 import reflex as rx
 
 from TrifleSklad import routes
-from TrifleSklad.state import AppState
+from TrifleSklad.states.app import AppState
 from TrifleSklad.declared.submenu import MAIN, MenuItem
 from TrifleSklad.views.templates import controls
 from TrifleSklad.views.templates.header_dialogs import (
