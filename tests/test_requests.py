@@ -1,8 +1,12 @@
+import pytest
+
 from TrifleSklad import models
 from TrifleSklad.audit import get_audit_history, parse_changes
-from TrifleSklad.dao_legacy import ProductDAO, RequestDAO
+from TrifleSklad.dao_legacy import ProductDAO
 from TrifleSklad.declared import MovementsType, RequestStatus
 from TrifleSklad.movement.products.backend import ProductsMovementListState
+from TrifleSklad.services.errors import ServiceError
+from TrifleSklad.services.request import RequestService
 from TrifleSklad.states.request import (
     AddRequestsState,
     format_request_position_qty_with_units,
@@ -155,14 +159,15 @@ def test_request_dao_persists_concrete_units_and_records_audit(
             ),
         ],
     )
-    ok, _msg, req_id = RequestDAO.add_one(
+    svc = RequestService()
+    created = svc.add_one(
         req,
         "admin",
         position_units={device.id: [dev1.id], cable.id: [drum1.id]},
     )
-    assert ok is True
+    req_id = created.id
 
-    loaded = RequestDAO.get_by_id_with_relationships(req_id)
+    loaded = svc.get_by_id_with_relationships(req_id)
     assert loaded is not None
     by_cat = {pc.id_product_catalog: pc for pc in loaded.products_catalog}
     assert [u.id for u in by_cat[device.id].products] == [dev1.id]
@@ -171,7 +176,7 @@ def test_request_dao_persists_concrete_units_and_records_audit(
     assert f"ID {drum1.id}" in format_request_position_qty_with_units(by_cat[cable.id])
 
     # Редагування: замінюємо dev1 -> dev2
-    ok_edit, _msg_edit, _ = RequestDAO.edit_one(
+    svc.edit_one(
         {
             "id": req_id,
             "type": MovementsType.ISSUE,
@@ -185,9 +190,8 @@ def test_request_dao_persists_concrete_units_and_records_audit(
         },
         "admin",
     )
-    assert ok_edit is True
 
-    reloaded = RequestDAO.get_by_id_with_relationships(req_id)
+    reloaded = svc.get_by_id_with_relationships(req_id)
     by_cat_after = {pc.id_product_catalog: pc for pc in reloaded.products_catalog}
     assert [u.id for u in by_cat_after[device.id].products] == [dev2.id]
 
@@ -234,14 +238,14 @@ def test_prefill_movement_from_request_sets_storage_owner_items_and_split(
             ),
         ],
     )
-    ok, _msg, req_id = RequestDAO.add_one(
+    svc = RequestService()
+    created = svc.add_one(
         req,
         "admin",
         position_units={device.id: [dev1.id], cable.id: [drum1.id, drum2.id]},
     )
-    assert ok is True
 
-    loaded = RequestDAO.get_by_id_with_relationships(req_id)
+    loaded = svc.get_by_id_with_relationships(created.id)
     products_state = ProductsMovementListState()
 
     st_id, ow_id = prefill_movement_from_request(loaded, products_state)
@@ -311,7 +315,7 @@ def test_single_warehouse_and_owner_lock_in_form(session, rx_session, catalog, p
 
 
 def test_dao_rejects_mixed_warehouses_or_owners(session, rx_session, catalog, places):
-    """RequestDAO валідує, що всі конкретні ТМЦ у заявці належать до одного складу
+    """RequestService валідує, що всі конкретні ТМЦ у заявці належать до одного складу
     і одного власника."""
     cable, device = catalog
     warehouse, warehouse2, site, owner, owner2 = places
@@ -322,6 +326,7 @@ def test_dao_rejects_mixed_warehouses_or_owners(session, rx_session, catalog, pl
     dev_wh1 = make_unit(session, device, warehouse, owner, serial="SN-W1")
     cable_wh2 = make_unit(session, cable, warehouse2, owner, count=20)
     cable_wh1_diff_owner = make_unit(session, cable, warehouse, owner2, count=20)
+    svc = RequestService()
 
     # 1) Різні склади
     req1 = models.Request(
@@ -336,13 +341,12 @@ def test_dao_rejects_mixed_warehouses_or_owners(session, rx_session, catalog, pl
             models.RequestProductsCatalog(id_product_catalog=cable.id, count=1),
         ],
     )
-    ok, msg, _ = RequestDAO.add_one(
-        req1,
-        "admin",
-        position_units={device.id: [dev_wh1.id], cable.id: [cable_wh2.id]},
-    )
-    assert ok is False
-    assert "одного складу" in msg
+    with pytest.raises(ServiceError, match="одного складу"):
+        svc.add_one(
+            req1,
+            "admin",
+            position_units={device.id: [dev_wh1.id], cable.id: [cable_wh2.id]},
+        )
 
     # 2) Різні власники
     req2 = models.Request(
@@ -357,13 +361,12 @@ def test_dao_rejects_mixed_warehouses_or_owners(session, rx_session, catalog, pl
             models.RequestProductsCatalog(id_product_catalog=cable.id, count=1),
         ],
     )
-    ok2, msg2, _ = RequestDAO.add_one(
-        req2,
-        "admin",
-        position_units={device.id: [dev_wh1.id], cable.id: [cable_wh1_diff_owner.id]},
-    )
-    assert ok2 is False
-    assert "одного власника" in msg2
+    with pytest.raises(ServiceError, match="одного власника"):
+        svc.add_one(
+            req2,
+            "admin",
+            position_units={device.id: [dev_wh1.id], cable.id: [cable_wh1_diff_owner.id]},
+        )
 
 
 def test_view_and_process_expandable_rows(session, rx_session, catalog, places):
@@ -390,14 +393,15 @@ def test_view_and_process_expandable_rows(session, rx_session, catalog, places):
             models.RequestProductsCatalog(id_product_catalog=device.id, count=1),
         ],
     )
-    ok, _msg, req_id = RequestDAO.add_one(
+    svc = RequestService()
+    created = svc.add_one(
         req, "admin", position_units={device.id: [dev1.id]}
     )
-    assert ok is True
+    req_id = created.id
 
     # ViewRequestsState
     view_state = ViewRequestsState()
-    view_state.item = RequestDAO.get_by_id_with_relationships(req_id)
+    view_state.item = svc.get_by_id_with_relationships(req_id)
     view_state.expanded_positions = {}
 
     rows = view_state.positions_rows
@@ -414,7 +418,7 @@ def test_view_and_process_expandable_rows(session, rx_session, catalog, places):
 
     # ProcessRequestsState
     proc_state = ProcessRequestsState()
-    proc_state.item = RequestDAO.get_by_id_with_relationships(req_id)
+    proc_state.item = svc.get_by_id_with_relationships(req_id)
     proc_state.expanded_positions = {}
 
     p_rows = proc_state.required_rows
@@ -476,3 +480,71 @@ def test_catalog_category_filtering(session, rx_session):
     assert state.filter_catalog_category == "all"
     assert state.new_position_catalog == ""
     assert state.lookup_slots["catalog_position"].selected_id == ""
+
+
+def test_request_service_lifecycle_completion_revert_and_delete(session, rx_session, catalog, places):
+    """Перевірка mark_completed, get_id_by_movement, блокування edit/delete виконаної
+    заявки, revert_completion_by_movement та delete_one."""
+    _, device = catalog
+    warehouse, _, site, owner, _ = places
+    worker = models.Worker(fio="Ткаченко Т.Т.", phone="0501112233")
+    session.add(worker)
+    session.commit()
+
+    unit = make_unit(session, device, warehouse, owner, serial="LC-1")
+    movement = models.Movement(
+        type=MovementsType.ISSUE,
+        id_user="admin",
+        id_incoming_storage=warehouse.id,
+        id_incoming_owner=owner.id,
+        id_destination_storage=site.id,
+        date="2026-10-25",
+        comment="",
+        status=0,
+        total_cost=0.0,
+    )
+    session.add(movement)
+    session.commit()
+
+    svc = RequestService()
+    created = svc.add_one(
+        models.Request(
+            type=MovementsType.ISSUE,
+            id_author="admin",
+            id_responsible=worker.id,
+            id_destination_storage=site.id,
+            date="2026-10-25",
+            status=RequestStatus.NEW,
+            products_catalog=[
+                models.RequestProductsCatalog(id_product_catalog=device.id, count=1),
+            ],
+        ),
+        "admin",
+        position_units={device.id: [unit.id]},
+    )
+
+    assert len(svc.get_open_by_type(MovementsType.ISSUE)) == 1
+    total_pages, items = svc.get_paginated(statuses=[RequestStatus.NEW], author_login="admin")
+    assert total_pages == 1 and [r.id for r in items] == [created.id]
+
+    # Виконання заявки
+    svc.mark_completed(created.id, movement.id, "admin")
+    assert svc.get_id_by_movement(movement.id) == created.id
+    assert svc.get_open_by_type(MovementsType.ISSUE) == []
+
+    # Виконану заявку не можна редагувати чи видалити
+    with pytest.raises(ServiceError, match="виконану заявку"):
+        svc.edit_one({"id": created.id, "comment": "blocked"}, "admin")
+    with pytest.raises(ServiceError, match="виконану заявку"):
+        svc.delete_one(created.id, "admin")
+
+    # Скасування руху повертає заявку у стан «Нова»
+    assert svc.revert_completion_by_movement(999999, "admin") is False
+    assert svc.revert_completion_by_movement(movement.id, "admin") is True
+    assert svc.get_id_by_movement(movement.id) is None
+    assert len(svc.get_open_by_type(MovementsType.ISSUE)) == 1
+
+    # Після повернення заявку можна видалити
+    assert svc.delete_one(created.id, "admin") is True
+    assert svc.get_by_id_with_relationships(created.id) is None
+

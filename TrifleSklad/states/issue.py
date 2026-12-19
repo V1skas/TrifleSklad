@@ -8,7 +8,6 @@ from TrifleSklad.dao_legacy import (
     IssueDAO,
     MovementDAO,
     ProductDAO,
-    RequestDAO,
 )
 from TrifleSklad.declared import (
     MovementsStatus,
@@ -32,6 +31,7 @@ from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
 from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.request import RequestService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.services.worker import WorkerService
 from TrifleSklad.states.app import AppState
@@ -263,7 +263,7 @@ class ViewIssueState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
 
         ProductDAO.undelete_list(list_id_products)
         MovementDAO.restore_products_to_previous_location(list_id_products, self.item.id)
-        RequestDAO.revert_completion_by_movement(self.item.id, self.user.login)
+        RequestService().revert_completion_by_movement(self.item.id, self.user.login)
         yield rx.toast.success("Видачу скасовано!")
         yield ListIssueState.on_load()
         yield rx.redirect(f"{routes.MOVEMENT_ISSUES_VIEW_ID}{self.item.id}")
@@ -327,7 +327,7 @@ class AddIssueState(LookupCreatorsMixin, LookupMixin, AppState):
                 + (f" — {r.responsible.fio}" if r.responsible is not None else ""),
                 str(r.id),
             )
-            for r in RequestDAO.get_open_by_type(MovementsType.ISSUE)
+            for r in RequestService().get_open_by_type(MovementsType.ISSUE)
         ]
 
     @rx.event
@@ -416,7 +416,7 @@ class AddIssueState(LookupCreatorsMixin, LookupMixin, AppState):
             self.request_positions = []
             self.request_positions_data = []
             return
-        request = RequestDAO.get_by_id_with_relationships(int(value))
+        request = RequestService().get_by_id_with_relationships(int(value))
         if request is None:
             self.selected_request_id = ""
             self.request_positions = []
@@ -708,7 +708,7 @@ class AddIssueState(LookupCreatorsMixin, LookupMixin, AppState):
                 int(self.item.movement.id_destination_storage),
             )
             if self.selected_request_id != "":
-                RequestDAO.mark_completed(int(self.selected_request_id), id, self.user.login)
+                RequestService().mark_completed(int(self.selected_request_id), id, self.user.login)
             if keep:
                 await self._reset_for_continue()
                 yield rx.toast.success(text)
@@ -774,7 +774,7 @@ class EditIssueState(FullEditMixin, LookupMixin, AppState):
             "worker",
             selected_id=self.item.id_recipient,
         )
-        request_id = RequestDAO.get_id_by_movement(self.item.id)
+        request_id = RequestService().get_id_by_movement(self.item.id)
         self.source_request_id = str(request_id) if request_id is not None else ""
 
         self._products_selector_state = await self.get_state(ProductsMovementListState)

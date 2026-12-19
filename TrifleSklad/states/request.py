@@ -7,7 +7,6 @@ from TrifleSklad.actions import Action as ActionEnum
 from TrifleSklad.dao_legacy import (
     IssueDAO,
     ProductDAO,
-    RequestDAO,
     SaleDAO,
 )
 from TrifleSklad.declared import (
@@ -31,9 +30,11 @@ from TrifleSklad.models import (
     RequestProductsCatalog,
 )
 from TrifleSklad.movement.products.backend import ProductsMovementListState
+from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.owner import OwnerService
 from TrifleSklad.services.product_catalog import ProductCatalogService
 from TrifleSklad.services.product_category import ProductCategoryService
+from TrifleSklad.services.request import RequestService
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
@@ -268,7 +269,7 @@ class ListRequestsState(AppState):
 
     def _reload(self):
         author = None if self.can_see_all else self.user.login
-        self._all_pages, self.items = RequestDAO.get_paginated(
+        self._all_pages, self.items = RequestService().get_paginated(
             self._current_page, self._limit, self.selected_statuses, author
         )
 
@@ -985,15 +986,16 @@ class AddRequestsState(_RequestFormState, AppState):
             status=RequestStatus.NEW,
             products_catalog=self._build_positions(),
         )
-        flag, text, id = RequestDAO.add_one(
-            request, self.user.login, position_units=self._build_position_units()
-        )
-        if flag:
-            yield rx.toast.success(text)
-            yield ListRequestsState.on_load()
-            yield rx.redirect(routes.CATALOG_REQUESTS_VIEW_ID + str(id), replace=True)
-        else:
-            yield rx.toast.error(text)
+        try:
+            created = RequestService().add_one(
+                request, self.user.login, position_units=self._build_position_units()
+            )
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
+            return
+        yield rx.toast.success("Заявку успішно створено!")
+        yield ListRequestsState.on_load()
+        yield rx.redirect(routes.CATALOG_REQUESTS_VIEW_ID + str(created.id), replace=True)
 
 
 class EditRequestsState(_RequestFormState, AppState):
@@ -1006,7 +1008,7 @@ class EditRequestsState(_RequestFormState, AppState):
         if guard is not None:
             yield guard
             return
-        self.item = RequestDAO.get_by_id_with_relationships(int(id))
+        self.item = RequestService().get_by_id_with_relationships(int(id))
         if self.item is None:
             yield rx.redirect(routes.CATALOG_REQUESTS)
             yield rx.toast.error("Заявку не знайдено!")
@@ -1090,13 +1092,14 @@ class EditRequestsState(_RequestFormState, AppState):
                 for pos in self.positions
             ],
         }
-        flag, text, id = RequestDAO.edit_one(form_data, self.user.login)
-        if flag:
-            yield rx.toast.success(text)
-            yield ListRequestsState.on_load()
-            yield rx.redirect(routes.CATALOG_REQUESTS_VIEW_ID + str(id), replace=True)
-        else:
-            yield rx.toast.error(text)
+        try:
+            updated = RequestService().edit_one(form_data, self.user.login)
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
+            return
+        yield rx.toast.success("Заявку успішно змінено!")
+        yield ListRequestsState.on_load()
+        yield rx.redirect(routes.CATALOG_REQUESTS_VIEW_ID + str(updated.id), replace=True)
 
 
 class ViewRequestsState(AuditHistoryMixin, AppState):
@@ -1203,7 +1206,7 @@ class ViewRequestsState(AuditHistoryMixin, AppState):
             return
         self.in_process = True
         self.expanded_positions = {}
-        self.item = RequestDAO.get_by_id_with_relationships(int(id))
+        self.item = RequestService().get_by_id_with_relationships(int(id))
         self.in_process = False
         if self.item is None:
             yield rx.redirect(routes.CATALOG_REQUESTS)
@@ -1230,13 +1233,14 @@ class ViewRequestsState(AuditHistoryMixin, AppState):
             return
         if self.item is None:
             return
-        flag, text = RequestDAO.delete_one(self.item.id, self.user.login)
-        if flag:
-            yield rx.toast.success(text)
-            yield ListRequestsState.on_load()
-            yield rx.redirect(routes.CATALOG_REQUESTS)
-        else:
-            yield rx.toast.error(text)
+        try:
+            RequestService().delete_one(self.item.id, self.user.login)
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
+            return
+        yield rx.toast.success("Заявку видалено")
+        yield ListRequestsState.on_load()
+        yield rx.redirect(routes.CATALOG_REQUESTS)
 
 
 class ProcessRequestsState(LookupMixin, AppState):
@@ -1321,7 +1325,7 @@ class ProcessRequestsState(LookupMixin, AppState):
             return
         self.in_process = True
         self.expanded_positions = {}
-        self.item = RequestDAO.get_by_id_with_relationships(int(id))
+        self.item = RequestService().get_by_id_with_relationships(int(id))
         if self.item is None:
             self.in_process = False
             yield rx.redirect(routes.CATALOG_REQUESTS)
@@ -1494,7 +1498,7 @@ class ProcessRequestsState(LookupMixin, AppState):
             ProductDAO.update_serial_numbers(serials)
             ProductDAO.delete_list(list_id_products)
 
-        RequestDAO.mark_completed(self.item.id, movement_id, login)
+        RequestService().mark_completed(self.item.id, movement_id, login)
         yield rx.toast.success("Заявку виконано, рух сформовано!")
         yield rx.redirect(routes.CATALOG_REQUESTS_VIEW_ID + str(self.item.id), replace=True)
 

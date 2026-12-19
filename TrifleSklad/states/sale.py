@@ -7,7 +7,6 @@ from TrifleSklad.actions import Action
 from TrifleSklad.dao_legacy import (
     MovementDAO,
     ProductDAO,
-    RequestDAO,
     SaleDAO,
 )
 from TrifleSklad.declared import (
@@ -28,6 +27,7 @@ from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
 from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.request import RequestService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.services.worker import WorkerService
 from TrifleSklad.states.app import AppState
@@ -307,7 +307,7 @@ class ViewSaleState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
             return
 
         ProductDAO.undelete_list(list_id_products)
-        RequestDAO.revert_completion_by_movement(self.item.id, self.user.login)
+        RequestService().revert_completion_by_movement(self.item.id, self.user.login)
         yield rx.toast.success("Продаж скасовано!")
         yield ListSaleState.on_load()
         yield rx.redirect(f"{routes.MOVEMENT_SALES_VIEW_ID}{self.item.id}")
@@ -336,7 +336,7 @@ class AddSaleState(LookupCreatorsMixin, LookupMixin, AppState):
     def _load_requests(self):
         self.list_requests = [
             (f"№{r.id} від {r.date}", str(r.id))
-            for r in RequestDAO.get_open_by_type(MovementsType.SALE)
+            for r in RequestService().get_open_by_type(MovementsType.SALE)
         ]
 
     def _load_list_owners(self):
@@ -531,7 +531,7 @@ class AddSaleState(LookupCreatorsMixin, LookupMixin, AppState):
             self.request_positions = []
             self.request_positions_data = []
             return
-        request = RequestDAO.get_by_id_with_relationships(int(value))
+        request = RequestService().get_by_id_with_relationships(int(value))
         if request is None:
             self.selected_request_id = ""
             self.request_positions = []
@@ -650,7 +650,7 @@ class AddSaleState(LookupCreatorsMixin, LookupMixin, AppState):
             ProductDAO.update_serial_numbers(serials)
             ProductDAO.delete_list(list_id_products)
             if self.selected_request_id != "":
-                RequestDAO.mark_completed(int(self.selected_request_id), id, self.user.login)
+                RequestService().mark_completed(int(self.selected_request_id), id, self.user.login)
             if keep:
                 await self._reset_for_continue()
                 yield rx.toast.success("Продаж проведено!")
@@ -743,7 +743,7 @@ class EditSaleState(FullEditMixin, LookupMixin, AppState):
         )
 
         self._load_editability(self.item.id)
-        request_id = RequestDAO.get_id_by_movement(self.item.id)
+        request_id = RequestService().get_id_by_movement(self.item.id)
         self.source_request_id = str(request_id) if request_id is not None else ""
 
         self._products_movement_list_state = await self.get_state(ProductsMovementListState)
