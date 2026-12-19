@@ -81,15 +81,22 @@ def _print_summary(report: MigrationReport) -> None:
     )
     print(
         f"Контур А (Склад):       {report.contour_a_migrated} / {report.contour_a_candidates} "
-        f"(серійних={report.contour_a_serial_migrated}, партій={report.contour_a_bulk_migrated})"
-    )
-    print(f"Контур Б (Техплощадки): {report.contour_b_migrated} / {report.contour_b_candidates} (лише серійні)")
-    print(
-        f"Контур В (Клієнти):     {report.contour_c_migrated} / {report.contour_c_candidates} активних "
-        f"(з {report.contour_c_total_serial_rows} історичних серійних)"
+        f"(серійних={report.contour_a_serial_migrated}, несерійних партій={report.contour_a_bulk_migrated})"
     )
     print(
-        f"Документи: постачань={report.admissions_created}, видач={report.issues_created}, "
+        f"Контур Б (Техплощадки): {report.contour_b_migrated} / {report.contour_b_candidates} "
+        f"(серійних={report.contour_b_serial_migrated}/{report.contour_b_serial_candidates}, "
+        f"несерійних={report.contour_b_bulk_migrated}/{report.contour_b_bulk_candidates})"
+    )
+    print(
+        f"Контур В (Клієнти):     {report.contour_c_migrated} / {report.contour_c_candidates} "
+        f"(серійних={report.contour_c_serial_migrated}/{report.contour_c_serial_candidates} "
+        f"із {report.contour_c_total_serial_rows} історичних, "
+        f"несерійних={report.contour_c_bulk_migrated}/{report.contour_c_bulk_candidates})"
+    )
+    print(
+        f"Документи та одиниці: створено Product={report.products_created}, "
+        f"постачань={report.admissions_created}, видач={report.issues_created}, "
         f"видач клієнтам={report.client_issues_created}, записів аудиту={report.audit_logs_created}"
     )
     print(

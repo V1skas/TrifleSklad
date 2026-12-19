@@ -64,7 +64,7 @@ _TABLES_SPEC: List[tuple[str, str]] = [
     (
         "out_tovars",
         "SELECT id, date, warehouse_id, tovar_id, count, user_id, price, _name, f_name, "
-        "remark, status, currency, address, client_name, agreement_number "
+        "remark, status, currency, address, client_name, project_number, agreement_number "
         "FROM out_tovars ORDER BY id",
     ),
 ]

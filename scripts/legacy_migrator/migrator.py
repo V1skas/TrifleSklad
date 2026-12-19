@@ -1,17 +1,19 @@
 """Двигун перенесення даних зі старого складу PostgreSQL у TrifleSklad (TS-55).
 
 Підтримує:
-- три контури: Склад (усі >0), Техплощадки (лише серійні), Клієнти (лише активні серійні);
+- три контури: Склад (усі >0), Техплощадки (серійні + несерійні >0), Клієнти (активні серійні + усі несерійні status=3 >0);
 - перерахунок USD -> UAH за історичним курсом НБУ на дату постачання + збереження курсу;
 - санітайзер штрихкоду в ціні (`tovars.id = 15585`: `10364407240.0`);
 - прапорець `excluded_from_accounting = True` та окремий `Owner` для всіх перенесених одиниць;
 - дедуплікацію з уже наповненою («брудною») БД та ідемпотентність через `legacy_migration_map`;
+- безпечний донакат несерійних позицій Контурів Б і В поверх уже мігрованої прод-БД;
 - хронологічне проведення `ADMISSION` -> `ISSUE` / `CLIENT_ISSUE` зі штатним `AuditLog`;
 - повний `--dry-run` через відкат єдиної транзакції БД.
 """
 
 from __future__ import annotations
 
+import base64
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -69,6 +71,20 @@ from scripts.legacy_migrator.source import LegacySnapshot
 
 AUDIT_SUMMARY_AUTO_MIGRATION = "Створено автоматично під час перенесення бекапу старого складу"
 
+MOVEMENT_FLUSH_BATCH_SIZE = 1000
+
+MOVEMENT_AUDIT_TABLES: Tuple[str, ...] = (
+    "write_offs",
+    "movements",
+    "returns",
+    "admissions",
+    "postings",
+    "issues",
+    "client_issues",
+    "sales",
+    "sale_returns",
+)
+
 LEGACY_UNIT_MAP: Dict[int, str] = {
     1: "шт",
     2: "м",
@@ -90,6 +106,113 @@ def _norm_key(value: Optional[str]) -> str:
 def _is_meaningful_serial(serial: str) -> bool:
     s = serial.strip()
     return bool(s) and s.lower() != "б/н"
+
+
+def _strip_matching_quotes(val: str) -> str:
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        return val[1:-1]
+    return val
+
+
+def _clean_legacy_remark(raw: Optional[str]) -> str:
+    """Очищує примітку зі старої БД, декодуючи застарілий Rails-YAML (`--- \\n- !binary | ...`)."""
+    if not raw:
+        return ""
+    stripped = raw.strip()
+    if not (stripped == "---" or stripped.startswith("---\n") or stripped.startswith("--- ")):
+        return _norm_ws(raw)
+
+    chunks: List[str] = []
+    if "\n" not in stripped:
+        tail = stripped[3:].strip()
+        if tail.startswith("- !binary"):
+            b64_part = tail.split("|", 1)[1].strip() if "|" in tail else ""
+            if b64_part:
+                try:
+                    decoded = base64.b64decode(b64_part).decode("utf-8", errors="replace")
+                    cleaned = _norm_ws(decoded)
+                    if cleaned:
+                        chunks.append(cleaned)
+                except Exception:
+                    cleaned = _norm_ws(b64_part)
+                    if cleaned:
+                        chunks.append(cleaned)
+        elif tail.startswith("- "):
+            cleaned = _norm_ws(_strip_matching_quotes(tail[2:].strip()))
+            if cleaned:
+                chunks.append(cleaned)
+        return "; ".join(chunks)
+
+    lines = stripped.splitlines()
+    i = 1
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        sline = line.strip()
+        if not sline:
+            i += 1
+            continue
+        if sline.startswith("- !binary"):
+            b64_parts: List[str] = []
+            if "|" in sline:
+                inline = sline.split("|", 1)[1].strip()
+                if inline:
+                    b64_parts.append(inline)
+            i += 1
+            while i < n:
+                nxt = lines[i]
+                if not nxt.strip():
+                    i += 1
+                    continue
+                if nxt.startswith((" ", "\t")) and not nxt.lstrip().startswith("- "):
+                    b64_parts.append(nxt.strip())
+                    i += 1
+                    continue
+                break
+            if b64_parts:
+                b64_joined = "".join(b64_parts)
+                try:
+                    decoded = base64.b64decode(b64_joined).decode("utf-8", errors="replace")
+                    cleaned = _norm_ws(decoded)
+                except Exception:
+                    cleaned = _norm_ws(b64_joined)
+                if cleaned:
+                    chunks.append(cleaned)
+            continue
+        if sline.startswith("- "):
+            val = _strip_matching_quotes(sline[2:].strip())
+            cleaned = _norm_ws(val)
+            if cleaned:
+                chunks.append(cleaned)
+        i += 1
+
+    return "; ".join(chunks)
+
+
+def _ensure_period(text: str) -> str:
+    s = text.strip()
+    if not s:
+        return ""
+    if s[-1] in (".", "!", "?"):
+        return s
+    return f"{s}."
+
+
+def _build_issue_comment(
+    base_text: str,
+    *,
+    row_remark: str = "",
+    tovar_remark: str = "",
+    project_number: str = "",
+) -> str:
+    parts: List[str] = [_ensure_period(base_text)]
+    if project_number:
+        parts.append(_ensure_period(f"Проєкт: {project_number}"))
+    if row_remark:
+        parts.append(_ensure_period(f"Примітка: {row_remark}"))
+    if tovar_remark and _norm_key(tovar_remark) != _norm_key(row_remark):
+        parts.append(_ensure_period(f"Примітка партії: {tovar_remark}"))
+    return " ".join(p for p in parts if p)
 
 
 @dataclass
@@ -114,9 +237,18 @@ class MigrationReport:
     contour_a_bulk_migrated: int = 0
     contour_b_candidates: int = 0
     contour_b_migrated: int = 0
+    contour_b_serial_candidates: int = 0
+    contour_b_serial_migrated: int = 0
+    contour_b_bulk_candidates: int = 0
+    contour_b_bulk_migrated: int = 0
     contour_c_total_serial_rows: int = 0
     contour_c_candidates: int = 0
     contour_c_migrated: int = 0
+    contour_c_serial_candidates: int = 0
+    contour_c_serial_migrated: int = 0
+    contour_c_bulk_candidates: int = 0
+    contour_c_bulk_migrated: int = 0
+    products_created: int = 0
     skipped_already_mapped: int = 0
     skipped_existing_serials: List[Dict[str, Any]] = field(default_factory=list)
     sanitized_tovars: List[Dict[str, Any]] = field(default_factory=list)
@@ -140,7 +272,7 @@ class MigrationReport:
 @dataclass
 class _UnitSpec:
     contour: str  # "A" | "B" | "C"
-    map_entity_type: str  # "unit_wh" | "unit_tf" | "unit_out"
+    map_entity_type: str  # "unit_wh" | "unit_tf" | "unit_out" | "unit_tf_bulk" | "unit_out_bulk"
     legacy_row_id: int
     tovar_id: int
     tovar_date: str
@@ -166,7 +298,10 @@ class _UnitSpec:
     contract_number: str = ""
     installation_address: str = ""
     remark: str = ""
+    tovar_remark: str = ""
+    project_number: str = ""
     sanitized_note: str = ""
+    is_bulk_issue: bool = False
 
 
 @dataclass
@@ -804,12 +939,11 @@ class _LegacyMigrator:
         mapped_product_ids: Set[int] = {
             pid
             for (etype, _), pid in self.existing_maps.items()
-            if etype in ("unit_wh", "unit_tf", "unit_out", "tovar")
+            if etype in ("unit_wh", "unit_tf", "unit_out", "unit_tf_bulk", "unit_out_bulk", "tovar")
         }
         existing_products_by_id: Dict[int, Product] = {
             p.id: p for p in self.session.exec(select(Product)).all()
         }
-        existing_product_ids_set: Set[int] = set(existing_products_by_id.keys())
         existing_live_serials: Set[str] = set()
         for pid, p in existing_products_by_id.items():
             if (
@@ -839,16 +973,28 @@ class _LegacyMigrator:
                 for (etype, _), pid in self.existing_maps.items()
                 if etype in ("mov_adm", "mov_iss", "mov_ci", "mov_ret", "mov_mov", "mov_wo", "mov_id")
             }
+            edited_mov_rows = self.session.exec(
+                select(AuditLog.record_id)
+                .where(AuditLog.table_name.in_(MOVEMENT_AUDIT_TABLES))
+                .where(AuditLog.action.in_(("update", "delete")))
+            ).all()
+            edited_mov_ids: Set[int] = {
+                int(rid) for rid in edited_mov_rows if rid is not None and str(rid).isdigit()
+            }
             mov_links = self.session.exec(
-                select(MovementProducts.id_product, Movement.id)
+                select(MovementProducts.id_product, Movement.id, Movement.status)
                 .join(
                     MovementProductsCatalog,
                     MovementProductsCatalog.id == MovementProducts.id_movement_product,
                 )
                 .join(Movement, Movement.id == MovementProductsCatalog.id_movement)
             ).all()
-            for prod_id, mov_id in mov_links:
-                if prod_id in mapped_product_ids and mov_id not in migrated_mov_ids:
+            for prod_id, mov_id, mov_status in mov_links:
+                if prod_id in mapped_product_ids and (
+                    mov_id not in migrated_mov_ids
+                    or mov_status != MovementsStatus.CLOSED
+                    or mov_id in edited_mov_ids
+                ):
                     prod_modified_product_ids.add(prod_id)
             for p in existing_products_by_id.values():
                 if (
@@ -908,41 +1054,50 @@ class _LegacyMigrator:
             for r in self.snap.warehouse_tovars
             if float(r.get("count") or 0.0) > 0.0 and int(r["tovar_id"]) in tovar_by_id
         ]
-        tf_rows = [
-            r
-            for r in self.snap.tech_field_tovars
-            if int(r.get("status") or 0) == 1
-            and float(r.get("count") or 0.0) > 0.0
-            and int(r["tovar_id"]) in tovar_by_id
-            and int(tpl_raw_by_id.get(int(tovar_by_id[int(r["tovar_id"])]["tovar_template_id"]), {}).get("input_type") or 0) == 1
-        ]
+        tf_serial_rows: List[Dict[str, Any]] = []
+        tf_bulk_rows: List[Dict[str, Any]] = []
+        for r in self.snap.tech_field_tovars:
+            if int(r.get("status") or 0) != 1:
+                continue
+            if float(r.get("count") or 0.0) <= 0.0:
+                continue
+            tid = int(r["tovar_id"])
+            t_dict = tovar_by_id.get(tid)
+            if t_dict is None:
+                continue
+            tt = tpl_raw_by_id.get(int(t_dict["tovar_template_id"]), {})
+            if int(tt.get("input_type") or 0) == 1:
+                tf_serial_rows.append(r)
+            else:
+                tf_bulk_rows.append(r)
 
         wh_serials: Set[str] = set()
         wh_tovar_ids: Set[int] = set()
         for r in wh_rows:
             tid = int(r["tovar_id"])
-            wh_tovar_ids.add(tid)
             t_dict = tovar_by_id[tid]
             tt = tpl_raw_by_id.get(int(t_dict["tovar_template_id"]), {})
             if int(tt.get("input_type") or 0) == 1:
+                wh_tovar_ids.add(tid)
                 sn = t_dict["serial_number"]
                 if _is_meaningful_serial(sn):
                     wh_serials.add(sn)
 
         tf_serials: Set[str] = set()
         tf_tovar_ids: Set[int] = set()
-        for r in tf_rows:
+        for r in tf_serial_rows:
             tid = int(r["tovar_id"])
             tf_tovar_ids.add(tid)
             sn = tovar_by_id[tid]["serial_number"]
             if _is_meaningful_serial(sn):
                 tf_serials.add(sn)
 
-        # Термінальні вибуття (SALE=1, WRITE_OFF=2) з out_tovars
+        # Термінальні вибуття (SALE=1, WRITE_OFF=2) з out_tovars + відбір серійних і несерійних видач клієнтам (status=3)
         terminal_by_sn: Dict[str, str] = {}
         terminal_by_tovar: Dict[int, str] = {}
         terminal_out_rows: List[Dict[str, Any]] = []
         client_serial_rows_all: List[Dict[str, Any]] = []
+        client_bulk_rows: List[Dict[str, Any]] = []
         for r in self.snap.out_tovars:
             tid = int(r["tovar_id"])
             t_dict = tovar_by_id.get(tid)
@@ -961,12 +1116,17 @@ class _LegacyMigrator:
                             terminal_by_sn[sn] = odt
                     if tid not in terminal_by_tovar or odt > terminal_by_tovar[tid]:
                         terminal_by_tovar[tid] = odt
-            elif is_serial_tpl and st_val == 3 and (r.get("count") is None or float(r["count"]) > 0.0):
-                client_serial_rows_all.append(r)
+            elif st_val == 3:
+                if is_serial_tpl:
+                    if r.get("count") is None or float(r["count"]) > 0.0:
+                        client_serial_rows_all.append(r)
+                else:
+                    if float(r.get("count") or 0.0) > 0.0:
+                        client_bulk_rows.append(r)
 
         self.report.contour_c_total_serial_rows = len(client_serial_rows_all)
 
-        # Контур В: беремо лише останню видачу на серійник і виключаємо перенесені на WH/TF або списані/продані
+        # Контур В (серійні): беремо лише останню видачу на серійник і виключаємо перенесені на WH/TF або списані/продані
         latest_by_sn: Dict[str, Dict[str, Any]] = {}
         latest_no_sn_by_tid: Dict[int, Dict[str, Any]] = {}
         for r in client_serial_rows_all:
@@ -983,26 +1143,30 @@ class _LegacyMigrator:
                 if prev is None or (odt, rid) > (normalize_iso_date(prev.get("date")), int(prev["id"])):
                     latest_no_sn_by_tid[tid] = r
 
-        client_rows: List[Dict[str, Any]] = []
+        client_serial_rows: List[Dict[str, Any]] = []
         for sn, r in latest_by_sn.items():
             odt = normalize_iso_date(r.get("date"))
             if sn in wh_serials or sn in tf_serials:
                 continue
             if sn in terminal_by_sn and terminal_by_sn[sn] >= odt:
                 continue
-            client_rows.append(r)
+            client_serial_rows.append(r)
         for tid, r in latest_no_sn_by_tid.items():
             odt = normalize_iso_date(r.get("date"))
             if tid in wh_tovar_ids or tid in tf_tovar_ids:
                 continue
             if tid in terminal_by_tovar and terminal_by_tovar[tid] >= odt:
                 continue
-            client_rows.append(r)
-        client_rows.sort(key=lambda x: int(x["id"]))
+            client_serial_rows.append(r)
+        client_serial_rows.sort(key=lambda x: int(x["id"]))
 
         self.report.contour_a_candidates = len(wh_rows)
-        self.report.contour_b_candidates = len(tf_rows)
-        self.report.contour_c_candidates = len(client_rows)
+        self.report.contour_b_serial_candidates = len(tf_serial_rows)
+        self.report.contour_b_bulk_candidates = len(tf_bulk_rows)
+        self.report.contour_b_candidates = len(tf_serial_rows) + len(tf_bulk_rows)
+        self.report.contour_c_serial_candidates = len(client_serial_rows)
+        self.report.contour_c_bulk_candidates = len(client_bulk_rows)
+        self.report.contour_c_candidates = len(client_serial_rows) + len(client_bulk_rows)
 
         # Збір нових одиниць до перенесення + дельта-переходи для вже перенесених одиниць
         unit_specs: List[_UnitSpec] = []
@@ -1249,8 +1413,8 @@ class _LegacyMigrator:
             else:
                 self.report.contour_a_bulk_migrated += 1
 
-        # Б. Техплощадки (лише серійні)
-        for r in tf_rows:
+        # Б1. Техплощадки (серійні)
+        for r in tf_serial_rows:
             rid = int(r["id"])
             tid = int(r["tovar_id"])
             t_dict = tovar_by_id[tid]
@@ -1367,14 +1531,74 @@ class _LegacyMigrator:
                     target_storage_id=tf_id,
                     issue_date=idate,
                     recipient_worker_id=rec_id,
-                    remark=_norm_ws(r.get("remark") or t_dict.get("remark")),
+                    remark=_clean_legacy_remark(r.get("remark") or t_dict.get("remark")),
                     sanitized_note=sanitized_notes.get(tid, ""),
                 )
             )
+            self.report.contour_b_serial_migrated += 1
             self.report.contour_b_migrated += 1
 
-        # В. Клієнти (лише активні серійні)
-        for r in client_rows:
+        # Б2. Техплощадки (несерійні партії: поштучно кожен рядок видачі, без запису "tovar")
+        for r in tf_bulk_rows:
+            rid = int(r["id"])
+            if ("unit_tf_bulk", str(rid)) in self.existing_maps:
+                self.report.skipped_already_mapped += 1
+                continue
+
+            tid = int(r["tovar_id"])
+            t_dict = tovar_by_id[tid]
+            cat_obj = tpl_map[int(t_dict["tovar_template_id"])]
+            raw_tf_id = r.get("tech_field_id")
+            tf_id = tf_map.get(int(raw_tf_id)) if raw_tf_id is not None else None
+            if tf_id is None:
+                tf_id = fallback_tf_id
+                self.report.orphan_tech_field_rows += 1
+            raw_rp_id = r.get("responsible_person_id")
+            rec_id = rp_map.get(int(raw_rp_id), fallback_worker_id) if raw_rp_id is not None else fallback_worker_id
+            tdate = normalize_iso_date(t_dict.get("date"))
+            idate = max(normalize_iso_date(r.get("date"), tdate), tdate)
+
+            orig_p, uah_p, drate, rdate = _build_price_info(t_dict)
+            raw_sup_id = t_dict.get("supplier_id")
+            sup_id = sup_map.get(int(raw_sup_id), fallback_sup_id) if raw_sup_id is not None else fallback_sup_id
+
+            unit_specs.append(
+                _UnitSpec(
+                    contour="B",
+                    map_entity_type="unit_tf_bulk",
+                    legacy_row_id=rid,
+                    tovar_id=tid,
+                    tovar_date=tdate,
+                    supplier_id=sup_id,
+                    currency=int(t_dict.get("currency") or 1),
+                    unit_price_orig=orig_p,
+                    unit_price_uah=uah_p,
+                    dollar_rate=drate,
+                    rate_date=rdate,
+                    catalog_id=cat_obj.id,
+                    catalog_title=cat_obj.title,
+                    catalog_unit=cat_obj.unit,
+                    catalog_divisible=bool(cat_obj.divisible),
+                    catalog_uniq=bool(cat_obj.uniq),
+                    catalog_no_fixed_capacity=bool(cat_obj.no_fixed_capacity),
+                    catalog_capacity=float(cat_obj.capacity or 0.0),
+                    serial_number="",
+                    qty=float(r["count"]),
+                    warehouse_storage_id=default_wh_id,
+                    target_storage_id=tf_id,
+                    issue_date=idate,
+                    recipient_worker_id=rec_id,
+                    remark=_clean_legacy_remark(r.get("remark")),
+                    tovar_remark=_clean_legacy_remark(t_dict.get("remark")),
+                    sanitized_note=sanitized_notes.get(tid, ""),
+                    is_bulk_issue=True,
+                )
+            )
+            self.report.contour_b_bulk_migrated += 1
+            self.report.contour_b_migrated += 1
+
+        # В1. Клієнти (активні серійні)
+        for r in client_serial_rows:
             rid = int(r["id"])
             tid = int(r["tovar_id"])
             t_dict = tovar_by_id[tid]
@@ -1498,10 +1722,79 @@ class _LegacyMigrator:
                     recipient_worker_id=rec_id,
                     contract_number=contract_num,
                     installation_address=inst_addr,
-                    remark=_norm_ws(r.get("remark") or t_dict.get("remark")),
+                    remark=_clean_legacy_remark(r.get("remark") or t_dict.get("remark")),
                     sanitized_note=sanitized_notes.get(tid, ""),
                 )
             )
+            self.report.contour_c_serial_migrated += 1
+            self.report.contour_c_migrated += 1
+
+        # В2. Клієнти (несерійні партії: усі рядки status=3 із count>0 без серійної фільтрації)
+        for r in client_bulk_rows:
+            rid = int(r["id"])
+            if ("unit_out_bulk", str(rid)) in self.existing_maps:
+                self.report.skipped_already_mapped += 1
+                continue
+
+            tid = int(r["tovar_id"])
+            t_dict = tovar_by_id[tid]
+            cat_obj = tpl_map[int(t_dict["tovar_template_id"])]
+            client_st_id = self._get_or_create_client(
+                r.get("client_name"), r.get("address"), fallback_worker_id, client_cache
+            )
+            storage_types_by_id[client_st_id] = StorageType.CLIENT
+            raw_wid = r.get("warehouse_id")
+            wh_id = wh_map.get(int(raw_wid)) if raw_wid is not None else default_wh_id
+            if wh_id is None:
+                wh_id = default_wh_id
+            raw_uid = r.get("user_id")
+            rec_id = user_map.get(int(raw_uid), fallback_worker_id) if raw_uid is not None else fallback_worker_id
+            tdate = normalize_iso_date(t_dict.get("date"))
+            odate = max(normalize_iso_date(r.get("date"), tdate), tdate)
+            contract_num = _norm_ws(r.get("agreement_number"))
+            inst_addr = _norm_ws(r.get("address"))
+            proj_num = _norm_ws(r.get("project_number"))
+
+            orig_p, uah_p, drate, rdate = _build_price_info(t_dict)
+            raw_sup_id = t_dict.get("supplier_id")
+            sup_id = sup_map.get(int(raw_sup_id), fallback_sup_id) if raw_sup_id is not None else fallback_sup_id
+
+            unit_specs.append(
+                _UnitSpec(
+                    contour="C",
+                    map_entity_type="unit_out_bulk",
+                    legacy_row_id=rid,
+                    tovar_id=tid,
+                    tovar_date=tdate,
+                    supplier_id=sup_id,
+                    currency=int(t_dict.get("currency") or 1),
+                    unit_price_orig=orig_p,
+                    unit_price_uah=uah_p,
+                    dollar_rate=drate,
+                    rate_date=rdate,
+                    catalog_id=cat_obj.id,
+                    catalog_title=cat_obj.title,
+                    catalog_unit=cat_obj.unit,
+                    catalog_divisible=bool(cat_obj.divisible),
+                    catalog_uniq=bool(cat_obj.uniq),
+                    catalog_no_fixed_capacity=bool(cat_obj.no_fixed_capacity),
+                    catalog_capacity=float(cat_obj.capacity or 0.0),
+                    serial_number="",
+                    qty=float(r["count"]),
+                    warehouse_storage_id=wh_id,
+                    target_storage_id=client_st_id,
+                    issue_date=odate,
+                    recipient_worker_id=rec_id,
+                    contract_number=contract_num,
+                    installation_address=inst_addr,
+                    remark=_clean_legacy_remark(r.get("remark")),
+                    tovar_remark=_clean_legacy_remark(t_dict.get("remark")),
+                    project_number=proj_num,
+                    sanitized_note=sanitized_notes.get(tid, ""),
+                    is_bulk_issue=True,
+                )
+            )
+            self.report.contour_c_bulk_migrated += 1
             self.report.contour_c_migrated += 1
 
         # Г. Термінальні вибуття для раніше перенесених позицій, які зникли з активних контурів
@@ -1621,52 +1914,83 @@ class _LegacyMigrator:
                 )
                 self.report.delta_written_off += 1
 
-        # Формуємо об'єкти Product (спочатку лежать на складі або фінальному місці — ми оновлюємо id_storage при виконанні рухів у хронологічному порядку)
-        product_by_unit_key: Dict[Tuple[str, int], Product] = {}
+        # Формуємо об'єкти Product (спочатку лежать на складі; id_storage оновлюється при виконанні рухів у хронологічному порядку).
+        # Якщо несерійний рядок (is_bulk_issue=True) посилається на неподільну картку ProductCatalog
+        # (конфліктний дубль шаблонів input_type=0 + input_type=1 на проді), розгортаємо ціле count=N у N одиниць Product(count=1.0).
+        products_by_unit_key: Dict[Tuple[str, int], List[Product]] = {}
+        new_products: List[Product] = []
         for u in unit_specs:
-            p = Product(
-                serial_number=u.serial_number,
-                id_product_catalog=u.catalog_id,
-                id_storage=u.warehouse_storage_id,
-                id_owner=owner_id,
-                count=u.qty,
-                is_deleted=False,
-                excluded_from_accounting=True,
-                price=None,
-            )
-            self.session.add(p)
-            product_by_unit_key[(u.map_entity_type, u.legacy_row_id)] = p
-        self.session.flush()
+            if (
+                u.is_bulk_issue
+                and not u.catalog_divisible
+                and u.qty >= 1.0
+                and abs(u.qty - round(u.qty)) < 1e-6
+            ):
+                n_units = int(round(u.qty))
+                prods = [
+                    Product(
+                        serial_number="",
+                        id_product_catalog=u.catalog_id,
+                        id_storage=u.warehouse_storage_id,
+                        id_owner=owner_id,
+                        count=1.0,
+                        is_deleted=False,
+                        excluded_from_accounting=True,
+                        price=None,
+                    )
+                    for _ in range(n_units)
+                ]
+            else:
+                prods = [
+                    Product(
+                        serial_number=u.serial_number,
+                        id_product_catalog=u.catalog_id,
+                        id_storage=u.warehouse_storage_id,
+                        id_owner=owner_id,
+                        count=u.qty,
+                        is_deleted=False,
+                        excluded_from_accounting=True,
+                        price=None,
+                    )
+                ]
+            new_products.extend(prods)
+            products_by_unit_key[(u.map_entity_type, u.legacy_row_id)] = prods
+
+        if new_products:
+            self.session.add_all(new_products)
+            self.session.flush()
+        self.report.products_created = len(new_products)
 
         for u in unit_specs:
-            p = product_by_unit_key[(u.map_entity_type, u.legacy_row_id)]
+            prods = products_by_unit_key[(u.map_entity_type, u.legacy_row_id)]
             self._record_map(
                 u.map_entity_type,
                 str(u.legacy_row_id),
-                p.id,
+                prods[0].id,
                 details=f"{u.contour}:{u.catalog_id}",
             )
-            if u.catalog_uniq:
+            for idx in range(1, len(prods)):
+                self._record_map(
+                    u.map_entity_type,
+                    f"{u.legacy_row_id}#{idx}",
+                    prods[idx].id,
+                    details=f"{u.contour}:{u.catalog_id}",
+                )
+            if u.catalog_uniq and not u.is_bulk_issue:
                 self._record_map(
                     "tovar",
                     str(u.tovar_id),
-                    p.id,
+                    prods[0].id,
                     details=f"{u.contour}:{u.catalog_id}",
                 )
 
         # Групування рухів
         jobs: List[_MovementJob] = []
 
-        # 1) ADMISSION групуються по (tovar_date, warehouse_storage_id, supplier_id, currency)
-        adm_groups: Dict[Tuple[str, int, int, int], List[_UnitSpec]] = {}
-        for u in unit_specs:
-            adm_groups.setdefault(
-                (u.tovar_date, u.warehouse_storage_id, u.supplier_id, u.currency), []
-            ).append(u)
-
-        for (tdate, wh_id, sup_id, currency), group_units in adm_groups.items():
+        def _append_admission_pricing_comments(
+            comments: List[str], tdate: str, currency: int, group_units: List[_UnitSpec]
+        ) -> float:
             dollar_rate = 0.0
-            comments: List[str] = ["Перенесено зі старого складу."]
             if currency == 2:
                 usd_rates = sorted({u.dollar_rate for u in group_units if u.dollar_rate > 0})
                 if usd_rates:
@@ -1686,8 +2010,17 @@ class _LegacyMigrator:
             bulk_notes = [
                 f"{u.catalog_title}: {format_amount(u.qty)} {u.catalog_unit} × {u.unit_price_uah:.2f} грн/{u.catalog_unit}"
                 for u in group_units
-                if u.catalog_divisible and u.catalog_no_fixed_capacity and u.unit_price_uah > 0
+                if len(products_by_unit_key[(u.map_entity_type, u.legacy_row_id)]) == 1
+                and (u.catalog_divisible or u.is_bulk_issue)
+                and u.qty != 1.0
+                and u.unit_price_uah > 0
             ]
+            if not bulk_notes:
+                bulk_notes = [
+                    f"{u.catalog_title}: {format_amount(u.qty)} {u.catalog_unit} × {u.unit_price_uah:.2f} грн/{u.catalog_unit}"
+                    for u in group_units
+                    if u.catalog_divisible and u.catalog_no_fixed_capacity and u.unit_price_uah > 0
+                ]
             if bulk_notes:
                 preview = "; ".join(bulk_notes[:5])
                 if len(bulk_notes) > 5:
@@ -1697,7 +2030,23 @@ class _LegacyMigrator:
             san_notes = [u.sanitized_note for u in group_units if u.sanitized_note]
             if san_notes:
                 comments.append("Санітайзер: " + "; ".join(san_notes) + ".")
+            return dollar_rate
 
+        # 1a) ADMISSION для Контуру А та серійних позицій Б/В — групуються по (tovar_date, warehouse_storage_id, supplier_id, currency)
+        adm_groups: Dict[Tuple[str, int, int, int], List[_UnitSpec]] = {}
+        # 1b) ADMISSION для несерійних видач Контурів Б/В — групуються по вихідній прихідній партії (tovar_id, warehouse_storage_id)
+        bulk_adm_groups: Dict[Tuple[int, int], List[_UnitSpec]] = {}
+        for u in unit_specs:
+            if u.is_bulk_issue:
+                bulk_adm_groups.setdefault((u.tovar_id, u.warehouse_storage_id), []).append(u)
+            else:
+                adm_groups.setdefault(
+                    (u.tovar_date, u.warehouse_storage_id, u.supplier_id, u.currency), []
+                ).append(u)
+
+        for (tdate, wh_id, sup_id, currency), group_units in adm_groups.items():
+            comments: List[str] = ["Перенесено зі старого складу."]
+            dollar_rate = _append_admission_pricing_comments(comments, tdate, currency, group_units)
             key_str = f"{tdate}:{wh_id}:{sup_id}:{currency}:{min(u.legacy_row_id for u in group_units)}"
             jobs.append(
                 _MovementJob(
@@ -1716,16 +2065,70 @@ class _LegacyMigrator:
                 )
             )
 
-        # 2) ISSUE (Контур Б: техплощадки)
+        for (tid, wh_id), group_units in bulk_adm_groups.items():
+            first_u = group_units[0]
+            tdate = first_u.tovar_date
+            sup_id = first_u.supplier_id
+            currency = first_u.currency
+            comments = [f"Перенесено зі старого складу (партія tovar#{tid})."]
+            if first_u.tovar_remark:
+                comments.append(_ensure_period(f"Примітка партії: {first_u.tovar_remark}"))
+            dollar_rate = _append_admission_pricing_comments(comments, tdate, currency, group_units)
+            key_str = f"bulk_tovar:{tid}:{wh_id}"
+            sort_str = f"{tdate}:bulk_tovar:{tid:09d}:{wh_id}"
+            jobs.append(
+                _MovementJob(
+                    date=tdate,
+                    priority=0,
+                    sort_key=sort_str,
+                    mtype=MovementsType.ADMISSION,
+                    map_entity_type="mov_adm",
+                    map_key=key_str,
+                    storage_dst_id=wh_id,
+                    supplier_id=sup_id,
+                    payment_type_id=payment_type_id,
+                    dollar_rate=dollar_rate,
+                    comment=" ".join(comments),
+                    unit_specs=group_units,
+                )
+            )
+
+        # 2) ISSUE (Контур Б: техплощадки — серійні групуються за шапкою, несерійні створюються 1-до-1 на рядок)
         iss_groups: Dict[Tuple[str, int, int, int], List[_UnitSpec]] = {}
         for u in unit_specs:
-            if u.contour == "B":
+            if u.contour != "B":
+                continue
+            idate = u.issue_date or u.tovar_date
+            rec_id = u.recipient_worker_id or fallback_worker_id
+            if u.is_bulk_issue:
+                key_str = f"bulk_tf:{u.legacy_row_id}"
+                sort_str = f"{idate}:bulk_tf:{u.legacy_row_id:09d}"
+                jobs.append(
+                    _MovementJob(
+                        date=idate,
+                        priority=2,
+                        sort_key=sort_str,
+                        mtype=MovementsType.ISSUE,
+                        map_entity_type="mov_iss",
+                        map_key=key_str,
+                        storage_src_id=u.warehouse_storage_id,
+                        storage_dst_id=u.target_storage_id,
+                        recipient_id=rec_id,
+                        comment=_build_issue_comment(
+                            "Перенесено зі старого складу (активне обладнання на техплощадці).",
+                            row_remark=u.remark,
+                            tovar_remark=u.tovar_remark,
+                        ),
+                        unit_specs=[u],
+                    )
+                )
+            else:
                 iss_groups.setdefault(
                     (
-                        u.issue_date or u.tovar_date,
+                        idate,
                         u.warehouse_storage_id,
                         u.target_storage_id,
-                        u.recipient_worker_id or fallback_worker_id,
+                        rec_id,
                     ),
                     [],
                 ).append(u)
@@ -1748,18 +2151,47 @@ class _LegacyMigrator:
                 )
             )
 
-        # 3) CLIENT_ISSUE (Контур В: клієнти)
+        # 3) CLIENT_ISSUE (Контур В: клієнти — серійні групуються за шапкою, несерійні створюються 1-до-1 на рядок)
         ci_groups: Dict[Tuple[str, int, int, str, str, int], List[_UnitSpec]] = {}
         for u in unit_specs:
-            if u.contour == "C":
+            if u.contour != "C":
+                continue
+            odate = u.issue_date or u.tovar_date
+            rec_id = u.recipient_worker_id or fallback_worker_id
+            if u.is_bulk_issue:
+                key_str = f"bulk_out:{u.legacy_row_id}"
+                sort_str = f"{odate}:bulk_out:{u.legacy_row_id:09d}"
+                jobs.append(
+                    _MovementJob(
+                        date=odate,
+                        priority=3,
+                        sort_key=sort_str,
+                        mtype=MovementsType.CLIENT_ISSUE,
+                        map_entity_type="mov_ci",
+                        map_key=key_str,
+                        storage_src_id=u.warehouse_storage_id,
+                        storage_dst_id=u.target_storage_id,
+                        recipient_id=rec_id,
+                        contract_number=u.contract_number,
+                        installation_address=u.installation_address,
+                        comment=_build_issue_comment(
+                            "Перенесено зі старого складу (обладнання у клієнта).",
+                            row_remark=u.remark,
+                            tovar_remark=u.tovar_remark,
+                            project_number=u.project_number,
+                        ),
+                        unit_specs=[u],
+                    )
+                )
+            else:
                 ci_groups.setdefault(
                     (
-                        u.issue_date or u.tovar_date,
+                        odate,
                         u.warehouse_storage_id,
                         u.target_storage_id,
                         u.contract_number,
                         u.installation_address,
-                        u.recipient_worker_id or fallback_worker_id,
+                        rec_id,
                     ),
                     [],
                 ).append(u)
@@ -1790,7 +2222,20 @@ class _LegacyMigrator:
         # Хронологічне сортування (найстаріші рухи отримують менший id; усередині дати: ADMISSION -> RETURN/MOVEMENT -> ISSUE -> CLIENT_ISSUE -> WRITE_OFF)
         jobs.sort(key=lambda j: (j.date, j.priority, j.sort_key))
 
-        # Створення рухів батчами
+        # Створення рухів пакетами (усуває O(N^2) сканування identity_map SQLAlchemy при поштучному flush)
+        pending_flush_records: List[Tuple[_MovementJob, Any, Any]] = []
+
+        def _flush_movement_batch() -> None:
+            if not pending_flush_records:
+                return
+            self.session.flush()
+            for b_job, target_entity, act_obj in pending_flush_records:
+                rec_id = int(target_entity.id)
+                self._queue_audit(act_obj, rec_id)
+                self._record_map(b_job.map_entity_type, b_job.map_key[:191], rec_id)
+                self._record_map("mov_id", str(rec_id), rec_id)
+            pending_flush_records.clear()
+
         for job in jobs:
             pos_list: List[MovementProductsCatalog] = []
             pos_audit_lines: List[LineChange] = []
@@ -1798,16 +2243,19 @@ class _LegacyMigrator:
             total_cost = 0.0
 
             if job.mtype == MovementsType.ADMISSION:
-                serial_buckets: Dict[Tuple[int, float], List[_UnitSpec]] = {}
-                bulk_lots: List[_UnitSpec] = []
+                serial_buckets: Dict[Tuple[int, float], List[Product]] = {}
+                bulk_lots: List[Tuple[_UnitSpec, Product]] = []
+                all_adm_units: List[Tuple[_UnitSpec, Product]] = []
                 for u in job.unit_specs:
-                    if u.catalog_divisible and u.catalog_no_fixed_capacity:
-                        bulk_lots.append(u)
+                    prods = products_by_unit_key[(u.map_entity_type, u.legacy_row_id)]
+                    for p in prods:
+                        all_adm_units.append((u, p))
+                    if len(prods) == 1 and (u.catalog_divisible or (u.is_bulk_issue and u.qty != 1.0)):
+                        bulk_lots.append((u, prods[0]))
                     else:
-                        serial_buckets.setdefault((u.catalog_id, u.unit_price_uah), []).append(u)
+                        serial_buckets.setdefault((u.catalog_id, u.unit_price_uah), []).extend(prods)
 
-                for (cid, unit_price), grp in serial_buckets.items():
-                    prods = [product_by_unit_key[(u.map_entity_type, u.legacy_row_id)] for u in grp]
+                for (cid, unit_price), prods in serial_buckets.items():
                     mpc = MovementProductsCatalog(
                         id_product_catalog=cid,
                         count=len(prods),
@@ -1823,8 +2271,7 @@ class _LegacyMigrator:
                             new=f"{len(prods)} × {unit_price}",
                         )
                     )
-                for u in bulk_lots:
-                    p = product_by_unit_key[(u.map_entity_type, u.legacy_row_id)]
+                for u, p in bulk_lots:
                     lot_price = round(u.qty * u.unit_price_uah, 2)
                     mpc = MovementProductsCatalog(
                         id_product_catalog=u.catalog_id,
@@ -1841,11 +2288,25 @@ class _LegacyMigrator:
                             new=f"1 × {lot_price}",
                         )
                     )
+
+                if len(all_adm_units) <= 50:
+                    for u, p in all_adm_units:
+                        unit_audit_lines.append(
+                            LineChange(
+                                kind="added",
+                                title=f"Одиниця №{p.id} — {u.catalog_title}",
+                                new=_format_unit_label(p.serial_number or "", p.count),
+                            )
+                        )
+                else:
+                    unit_audit_lines.append(
+                        LineChange(kind="added", title="Одиниці ТМЦ", new=f"{len(all_adm_units)} шт.")
+                    )
             else:
                 by_cat_prods: Dict[int, List[Product]] = {}
                 for u in job.unit_specs:
-                    by_cat_prods.setdefault(u.catalog_id, []).append(
-                        product_by_unit_key[(u.map_entity_type, u.legacy_row_id)]
+                    by_cat_prods.setdefault(u.catalog_id, []).extend(
+                        products_by_unit_key[(u.map_entity_type, u.legacy_row_id)]
                     )
                 for item in job.delta_items:
                     by_cat_prods.setdefault(item.catalog_id, []).append(item.product)
@@ -1883,10 +2344,10 @@ class _LegacyMigrator:
 
             def _apply_product_updates() -> None:
                 for u in job.unit_specs:
-                    p = product_by_unit_key[(u.map_entity_type, u.legacy_row_id)]
-                    if job.storage_dst_id is not None:
-                        p.id_storage = job.storage_dst_id
-                    self.session.add(p)
+                    for p in products_by_unit_key[(u.map_entity_type, u.legacy_row_id)]:
+                        if job.storage_dst_id is not None:
+                            p.id_storage = job.storage_dst_id
+                        self.session.add(p)
                 for item in job.delta_items:
                     if item.update_storage and job.storage_dst_id is not None:
                         item.product.id_storage = job.storage_dst_id
@@ -1905,23 +2366,7 @@ class _LegacyMigrator:
                     movement=movement,
                 )
                 self.session.add(child)
-                self.session.flush()
                 self.report.admissions_created += 1
-
-                if len(job.unit_specs) <= 50:
-                    for u in job.unit_specs:
-                        p = product_by_unit_key[(u.map_entity_type, u.legacy_row_id)]
-                        unit_audit_lines.append(
-                            LineChange(
-                                kind="added",
-                                title=f"Одиниця №{p.id} — {u.catalog_title}",
-                                new=_format_unit_label(u.serial_number, u.qty),
-                            )
-                        )
-                else:
-                    unit_audit_lines.append(
-                        LineChange(kind="added", title="Одиниці ТМЦ", new=f"{len(job.unit_specs)} шт.")
-                    )
 
                 act = AdmissionCreated(
                     summary=AUDIT_SUMMARY_AUTO_MIGRATION,
@@ -1944,9 +2389,7 @@ class _LegacyMigrator:
                 )
                 if job.dollar_rate:
                     act.fields["dollar_rate"] = FieldChange(new=str(job.dollar_rate))
-                self._queue_audit(act, child.id)
-                self._record_map(job.map_entity_type, job.map_key[:191], child.id)
-                self._record_map("mov_id", str(child.id), child.id)
+                pending_flush_records.append((job, child, act))
 
             elif job.mtype == MovementsType.ISSUE:
                 child = Issue(
@@ -1954,7 +2397,6 @@ class _LegacyMigrator:
                     movement=movement,
                 )
                 self.session.add(child)
-                self.session.flush()
                 self.report.issues_created += 1
                 _apply_product_updates()
 
@@ -1973,9 +2415,9 @@ class _LegacyMigrator:
                 )
                 act.fields["date"] = FieldChange(new=job.date)
                 act.fields["status"] = FieldChange(new=movements_status_list[MovementsStatus.CLOSED])
-                self._queue_audit(act, child.id)
-                self._record_map(job.map_entity_type, job.map_key[:191], child.id)
-                self._record_map("mov_id", str(child.id), child.id)
+                if job.comment:
+                    act.fields["comment"] = FieldChange(new=job.comment)
+                pending_flush_records.append((job, child, act))
 
             elif job.mtype == MovementsType.CLIENT_ISSUE:
                 child = ClientIssue(
@@ -1985,7 +2427,6 @@ class _LegacyMigrator:
                     movement=movement,
                 )
                 self.session.add(child)
-                self.session.flush()
                 self.report.client_issues_created += 1
                 _apply_product_updates()
 
@@ -2008,14 +2449,13 @@ class _LegacyMigrator:
                 )
                 act.fields["date"] = FieldChange(new=job.date)
                 act.fields["status"] = FieldChange(new=movements_status_list[MovementsStatus.CLOSED])
-                self._queue_audit(act, child.id)
-                self._record_map(job.map_entity_type, job.map_key[:191], child.id)
-                self._record_map("mov_id", str(child.id), child.id)
+                if job.comment:
+                    act.fields["comment"] = FieldChange(new=job.comment)
+                pending_flush_records.append((job, child, act))
 
             else:
                 # RETURN / MOVEMENT / WRITE_OFF: базовий Movement без окремої дочірньої таблиці
                 self.session.add(movement)
-                self.session.flush()
                 _apply_product_updates()
 
                 if job.mtype == MovementsType.RETURN:
@@ -2036,9 +2476,12 @@ class _LegacyMigrator:
                 act.fields["date"] = FieldChange(new=job.date)
                 act.fields["comment"] = FieldChange(new=job.comment)
                 act.fields["status"] = FieldChange(new=movements_status_list[MovementsStatus.CLOSED])
-                self._queue_audit(act, movement.id)
-                self._record_map(job.map_entity_type, job.map_key[:191], movement.id)
-                self._record_map("mov_id", str(movement.id), movement.id)
+                pending_flush_records.append((job, movement, act))
+
+            if len(pending_flush_records) >= MOVEMENT_FLUSH_BATCH_SIZE:
+                _flush_movement_batch()
+
+        _flush_movement_batch()
 
         if self.pending_maps:
             self.session.add_all(self.pending_maps)
