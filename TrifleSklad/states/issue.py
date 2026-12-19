@@ -7,7 +7,6 @@ from TrifleSklad.actions import Action
 from TrifleSklad.dao_legacy import (
     IssueDAO,
     MovementDAO,
-    ProductDAO,
 )
 from TrifleSklad.declared import (
     MovementsStatus,
@@ -31,6 +30,7 @@ from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
 from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.product import ProductService
 from TrifleSklad.services.request import RequestService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.services.worker import WorkerService
@@ -261,7 +261,7 @@ class ViewIssueState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
             yield rx.toast.error(text)
             return
 
-        ProductDAO.undelete_list(list_id_products)
+        ProductService().undelete_list(list_id_products)
         MovementDAO.restore_products_to_previous_location(list_id_products, self.item.id)
         RequestService().revert_completion_by_movement(self.item.id, self.user.login)
         yield rx.toast.success("Видачу скасовано!")
@@ -701,8 +701,8 @@ class AddIssueState(LookupCreatorsMixin, LookupMixin, AppState):
                 for p in products_list
                 if p.product_catalog is not None and p.product_catalog.uniq
             }
-            ProductDAO.update_serial_numbers(serials)
-            ProductDAO.apply_issue_relocation(
+            ProductService().update_serial_numbers(serials)
+            ProductService().apply_issue_relocation(
                 products_list,
                 int(self.item.movement.id_destination_owner),
                 int(self.item.movement.id_destination_storage),

@@ -13,6 +13,7 @@ from TrifleSklad.dao_legacy import AdmissionDAO, MovementDAO
 from TrifleSklad.declared import MovementsStatus, MovementsType, StorageType
 from TrifleSklad.movement.list_mixin import MovementListFilterMixin
 from TrifleSklad.services.audit import AuditService
+from TrifleSklad.services.reports.catalog_movements import CatalogMovementsReportService
 from tests.conftest import make_movement, make_unit
 
 
@@ -143,7 +144,7 @@ def test_backdated_movements_do_not_shadow_newer_dates(rx_session, session, cata
     assert [a.id for a in supplier_admissions] == [adm_2026.id, adm_2018.id]
 
     # Перевірка 6: модалка рухів по каталогу (2026 перед 2018)
-    _, catalog_lines = MovementDAO.get_movements_by_catalog(device.id, page=1, limit=20)
+    _, catalog_lines = CatalogMovementsReportService().get_movements_by_catalog(device.id, page=1, limit=20)
     assert [line.movement.id for line in catalog_lines] == [
         ci_2026.id,
         adm_2026.id,

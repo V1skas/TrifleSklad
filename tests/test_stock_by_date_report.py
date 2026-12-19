@@ -3,7 +3,7 @@ import io
 from sqlmodel import Session
 
 from TrifleSklad import models
-from TrifleSklad.dao_legacy import ProductDAO
+from TrifleSklad.services.reports.stock_by_date import StockByDateReportService
 from TrifleSklad.declared import MovementsStatus, MovementsType, StorageType
 from TrifleSklad.states.stock_by_date_report import StockByDateReportState
 from tests.conftest import grant, make_movement, make_unit
@@ -84,7 +84,7 @@ def test_stock_on_date_historical_reconstruction(
     )
 
     # 1) Перевірка ДО постачання (2026-03-01): нічого немає
-    stock_before = ProductDAO.get_stock_on_date_grouped(target_date="2026-03-01")
+    stock_before = StockByDateReportService().get_stock_on_date_grouped(target_date="2026-03-01")
     assert stock_before == []
 
     # 2) Перевірка ПІСЛЯ постачання, але ДО поділу кабелю та видачі (2026-03-07):
@@ -93,7 +93,7 @@ def test_stock_on_date_historical_reconstruction(
     # Роутер: 2 од., 2 шт на Складі №1
     stock_mar07 = {
         r[0]: (r[1], r[2], r[3], r[4], r[5])
-        for r in ProductDAO.get_stock_on_date_grouped(target_date="2026-03-07")
+        for r in StockByDateReportService().get_stock_on_date_grouped(target_date="2026-03-07")
     }
     assert stock_mar07[cable.id] == ("Кабель", "м", 100.0, 1, True)
     assert stock_mar07[connector.id] == ("Конектор RJ-45", "шт", 2.0, 2, False)
@@ -101,7 +101,7 @@ def test_stock_on_date_historical_reconstruction(
 
     # На Складі №2 станом на 2026-03-07 кабелю ще немає
     assert (
-        ProductDAO.get_stock_on_date_grouped(
+        StockByDateReportService().get_stock_on_date_grouped(
             target_date="2026-03-07", storage_id=warehouse2.id
         )
         == []
@@ -111,11 +111,11 @@ def test_stock_on_date_historical_reconstruction(
     # Кабель загалом: 2 одиниці ТМЦ, сумарно 100 м (70 м на Складі №1 + 30 м на Складі №2)
     stock_mar12 = {
         r[0]: (r[3], r[4])
-        for r in ProductDAO.get_stock_on_date_grouped(target_date="2026-03-12")
+        for r in StockByDateReportService().get_stock_on_date_grouped(target_date="2026-03-12")
     }
     assert stock_mar12[cable.id] == (100.0, 2)
 
-    by_storage_mar12 = ProductDAO.get_stock_on_date_by_storage(
+    by_storage_mar12 = StockByDateReportService().get_stock_on_date_by_storage(
         target_date="2026-03-12", catalog_id=cable.id
     )
     assert [
@@ -126,7 +126,7 @@ def test_stock_on_date_historical_reconstruction(
     ]
 
     # Перевірка одиниць (Модальне вікно №2) на Складі №1 станом на 2026-03-12
-    units_w1 = ProductDAO.get_stock_on_date_units(
+    units_w1 = StockByDateReportService().get_stock_on_date_units(
         target_date="2026-03-12", catalog_id=cable.id, storage_id=warehouse1.id
     )
     assert units_w1 == [(cable_parent.id, "", 70.0, "м", True)]
@@ -136,14 +136,14 @@ def test_stock_on_date_historical_reconstruction(
     # Роутер router2 на Площадці -> загалом 2 од., але якщо виключити Площадки -> 1 од.
     stock_mar20_all = {
         r[0]: (r[3], r[4])
-        for r in ProductDAO.get_stock_on_date_grouped(target_date="2026-03-20")
+        for r in StockByDateReportService().get_stock_on_date_grouped(target_date="2026-03-20")
     }
     assert stock_mar20_all[connector.id] == (1.0, 1)
     assert stock_mar20_all[device.id] == (2.0, 2)
 
     stock_mar20_no_sites = {
         r[0]: (r[3], r[4])
-        for r in ProductDAO.get_stock_on_date_grouped(
+        for r in StockByDateReportService().get_stock_on_date_grouped(
             target_date="2026-03-20",
             exclude_types=[StorageType.TECHNICAL_SITE],
         )

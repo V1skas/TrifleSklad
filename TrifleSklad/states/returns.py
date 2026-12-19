@@ -4,7 +4,7 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import MovementDAO, ProductDAO
+from TrifleSklad.dao_legacy import MovementDAO
 from TrifleSklad.declared import (
     MovementsStatus,
     MovementsType,
@@ -18,6 +18,7 @@ from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
+from TrifleSklad.services.product import ProductService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
@@ -383,8 +384,8 @@ class AddReturnsState(LookupCreatorsMixin, LookupMixin, AppState):
         excluded_map = self._products_movement_list_state.collect_excluded(products_list)
         flag, text, id = MovementDAO.add_one(form_data, self.user.login)
         if flag:
-            ProductDAO.update_storage(list_id_products, int(self.id_destination_storage))
-            ProductDAO.set_excluded_flags(excluded_map)
+            ProductService().update_storage(list_id_products, int(self.id_destination_storage))
+            ProductService().set_excluded_flags(excluded_map)
             if keep:
                 await self._reset_for_continue()
                 yield rx.toast.success("Повернення проведено!")
@@ -568,7 +569,7 @@ class EditReturnsState(FullEditMixin, LookupMixin, AppState):
             except ServiceError as e:
                 yield rx.toast.error(str(e))
                 return
-            ProductDAO.apply_excluded_flags_for_movement(
+            ProductService().apply_excluded_flags_for_movement(
                 self.item.id, self._products_movement_list_state.collect_excluded()
             )
             yield rx.toast.success("Повернення змінено!")

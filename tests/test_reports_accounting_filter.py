@@ -2,7 +2,12 @@ import csv
 import io
 from sqlmodel import Session
 
-from TrifleSklad.dao_legacy import MovementDAO, ProductDAO
+from TrifleSklad.services.reports import (
+    CatalogMovementsReportService,
+    StockByDateReportService,
+    StockReportService,
+    UnitsReportService,
+)
 from TrifleSklad.declared import MovementsType
 from TrifleSklad.states.catalog_movements_report import CatalogMovementsReportState
 from TrifleSklad.states.stock_by_date_report import StockByDateReportState
@@ -23,27 +28,27 @@ def test_stock_report_accounting_filter(session: Session, rx_session, catalog, p
     session.commit()
 
     # Проверка ProductDAO.get_stock_grouped
-    grouped_all = ProductDAO.get_stock_grouped(catalog_id=device.id, accounting="all")
+    grouped_all = StockReportService().get_stock_grouped(catalog_id=device.id, accounting="all")
     assert len(grouped_all) == 1
     assert grouped_all[0][4] == 2  # 2 единицы
 
-    grouped_inc = ProductDAO.get_stock_grouped(catalog_id=device.id, accounting="included")
+    grouped_inc = StockReportService().get_stock_grouped(catalog_id=device.id, accounting="included")
     assert len(grouped_inc) == 1
     assert grouped_inc[0][4] == 1  # 1 единица
 
-    grouped_exc = ProductDAO.get_stock_grouped(catalog_id=device.id, accounting="excluded")
+    grouped_exc = StockReportService().get_stock_grouped(catalog_id=device.id, accounting="excluded")
     assert len(grouped_exc) == 1
     assert grouped_exc[0][4] == 1  # 1 единица
 
     # Проверка ProductDAO.get_stock_units
-    units_all = ProductDAO.get_stock_units(catalog_id=device.id, accounting="all")
+    units_all = StockReportService().get_stock_units(catalog_id=device.id, accounting="all")
     assert len(units_all) == 2
 
-    units_inc = ProductDAO.get_stock_units(catalog_id=device.id, accounting="included")
+    units_inc = StockReportService().get_stock_units(catalog_id=device.id, accounting="included")
     assert len(units_inc) == 1
     assert units_inc[0].id == u1.id
 
-    units_exc = ProductDAO.get_stock_units(catalog_id=device.id, accounting="excluded")
+    units_exc = StockReportService().get_stock_units(catalog_id=device.id, accounting="excluded")
     assert len(units_exc) == 1
     assert units_exc[0].id == u2.id
 
@@ -61,19 +66,19 @@ def test_units_report_accounting_filter(session: Session, rx_session, catalog, p
     session.commit()
 
     # get_units_count
-    cnt_all = ProductDAO.get_units_count(catalog_id=device.id, accounting="all")
-    cnt_inc = ProductDAO.get_units_count(catalog_id=device.id, accounting="included")
-    cnt_exc = ProductDAO.get_units_count(catalog_id=device.id, accounting="excluded")
+    cnt_all = UnitsReportService().get_units_count(catalog_id=device.id, accounting="all")
+    cnt_inc = UnitsReportService().get_units_count(catalog_id=device.id, accounting="included")
+    cnt_exc = UnitsReportService().get_units_count(catalog_id=device.id, accounting="excluded")
     assert cnt_all == 2
     assert cnt_inc == 1
     assert cnt_exc == 1
 
     # get_units_paginated
-    _, items_inc = ProductDAO.get_units_paginated(catalog_id=device.id, count_items=cnt_inc, accounting="included")
+    _, items_inc = UnitsReportService().get_units_paginated(catalog_id=device.id, count_items=cnt_inc, accounting="included")
     assert len(items_inc) == 1
     assert items_inc[0].id == u1.id
 
-    _, items_exc = ProductDAO.get_units_paginated(catalog_id=device.id, count_items=cnt_exc, accounting="excluded")
+    _, items_exc = UnitsReportService().get_units_paginated(catalog_id=device.id, count_items=cnt_exc, accounting="excluded")
     assert len(items_exc) == 1
     assert items_exc[0].id == u2.id
 
@@ -100,32 +105,32 @@ def test_stock_by_date_accounting_filter_and_csv(session: Session, rx_session, c
     )
 
     # get_stock_on_date_grouped
-    g_all = ProductDAO.get_stock_on_date_grouped(target_date="2026-06-02", accounting="all")
+    g_all = StockByDateReportService().get_stock_on_date_grouped(target_date="2026-06-02", accounting="all")
     g_dev_all = [r for r in g_all if r[0] == device.id]
     assert len(g_dev_all) == 1
     assert g_dev_all[0][4] == 2  # 2 единицы
 
-    g_inc = ProductDAO.get_stock_on_date_grouped(target_date="2026-06-02", accounting="included")
+    g_inc = StockByDateReportService().get_stock_on_date_grouped(target_date="2026-06-02", accounting="included")
     g_dev_inc = [r for r in g_inc if r[0] == device.id]
     assert len(g_dev_inc) == 1
     assert g_dev_inc[0][4] == 1  # 1 единица
 
-    g_exc = ProductDAO.get_stock_on_date_grouped(target_date="2026-06-02", accounting="excluded")
+    g_exc = StockByDateReportService().get_stock_on_date_grouped(target_date="2026-06-02", accounting="excluded")
     g_dev_exc = [r for r in g_exc if r[0] == device.id]
     assert len(g_dev_exc) == 1
     assert g_dev_exc[0][4] == 1  # 1 единица
 
     # get_stock_on_date_by_storage
-    s_inc = ProductDAO.get_stock_on_date_by_storage(target_date="2026-06-02", catalog_id=device.id, accounting="included")
+    s_inc = StockByDateReportService().get_stock_on_date_by_storage(target_date="2026-06-02", catalog_id=device.id, accounting="included")
     assert len(s_inc) == 1
     assert s_inc[0][7] == 1  # units_count = 1
 
     # get_stock_on_date_units
-    u_inc = ProductDAO.get_stock_on_date_units(target_date="2026-06-02", catalog_id=device.id, storage_id=warehouse.id, accounting="included")
+    u_inc = StockByDateReportService().get_stock_on_date_units(target_date="2026-06-02", catalog_id=device.id, storage_id=warehouse.id, accounting="included")
     assert len(u_inc) == 1
     assert u_inc[0][0] == u1.id
 
-    u_exc = ProductDAO.get_stock_on_date_units(target_date="2026-06-02", catalog_id=device.id, storage_id=warehouse.id, accounting="excluded")
+    u_exc = StockByDateReportService().get_stock_on_date_units(target_date="2026-06-02", catalog_id=device.id, storage_id=warehouse.id, accounting="excluded")
     assert len(u_exc) == 1
     assert u_exc[0][0] == u2.id
 
@@ -196,22 +201,22 @@ def test_catalog_movements_accounting_filter_and_csv(session: Session, rx_sessio
     )
 
     # Статистика get_catalog_movement_stats
-    stats_all = MovementDAO.get_catalog_movement_stats([device.id], accounting="all")
+    stats_all = CatalogMovementsReportService().get_catalog_movement_stats([device.id], accounting="all")
     assert stats_all[device.id][MovementsType.ADMISSION] == (2, 2.0)
 
-    stats_inc = MovementDAO.get_catalog_movement_stats([device.id], accounting="included")
+    stats_inc = CatalogMovementsReportService().get_catalog_movement_stats([device.id], accounting="included")
     assert stats_inc[device.id][MovementsType.ADMISSION] == (1, 1.0)
 
-    stats_exc = MovementDAO.get_catalog_movement_stats([device.id], accounting="excluded")
+    stats_exc = CatalogMovementsReportService().get_catalog_movement_stats([device.id], accounting="excluded")
     assert stats_exc[device.id][MovementsType.ADMISSION] == (1, 1.0)
 
     # get_movements_by_catalog
-    _, lines_inc = MovementDAO.get_movements_by_catalog(device.id, accounting="included")
+    _, lines_inc = CatalogMovementsReportService().get_movements_by_catalog(device.id, accounting="included")
     assert len(lines_inc) == 1
     assert lines_inc[0].units == 1
     assert lines_inc[0].amount == 1.0
 
-    _, lines_exc = MovementDAO.get_movements_by_catalog(device.id, accounting="excluded")
+    _, lines_exc = CatalogMovementsReportService().get_movements_by_catalog(device.id, accounting="excluded")
     assert len(lines_exc) == 1
     assert lines_exc[0].units == 1
     assert lines_exc[0].amount == 1.0

@@ -2,7 +2,10 @@
 
 from TrifleSklad import models, routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import MovementDAO, PostingDAO, ProductDAO
+from TrifleSklad.dao_legacy import MovementDAO, PostingDAO
+from TrifleSklad.services.product import ProductService
+from TrifleSklad.services.reports.catalog_movements import CatalogMovementsReportService
+from TrifleSklad.services.reports.stock_by_date import StockByDateReportService
 from TrifleSklad.declared import MovementsStatus, MovementsType
 from TrifleSklad.services.audit import AuditService
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
@@ -175,18 +178,18 @@ def test_posting_full_edit_and_reports_integration(rx_session, session, catalog,
     unit_id = p.movement.products_catalog[0].products[0].id
 
     # Вартість одиниці та історія цін каталогу бачать POSTING
-    assert ProductDAO.get_acquisition_cost(unit_id) == 950.0
-    prices_map = MovementDAO.get_catalog_admission_prices([device.id])
+    assert ProductService().get_acquisition_cost(unit_id) == 950.0
+    prices_map = CatalogMovementsReportService().get_catalog_admission_prices([device.id])
     assert prices_map[device.id] == [(950.0, "2026-11-20")]
 
     # Наявність на дату: ДО 2026-11-20 одиниці ще немає, НА 2026-11-20 вона на складі
-    before_stock = ProductDAO.get_stock_on_date_grouped(target_date="2026-11-19")
+    before_stock = StockByDateReportService().get_stock_on_date_grouped(target_date="2026-11-19")
     assert before_stock == []
-    on_date_stock = ProductDAO.get_stock_on_date_grouped(target_date="2026-11-20")
+    on_date_stock = StockByDateReportService().get_stock_on_date_grouped(target_date="2026-11-20")
     assert len(on_date_stock) == 1 and on_date_stock[0][3] == 1
 
     # Звіт «Рух по каталогу ТМЦ» враховує POSTING у «Поставлено» та відображає «Поза постачанням»
-    _, lines = MovementDAO.get_movements_by_catalog(device.id)
+    _, lines = CatalogMovementsReportService().get_movements_by_catalog(device.id)
     assert len(lines) == 1
     assert lines[0].line_cost == 950.0
     assert _sender_label(lines[0].movement, lines[0].supplier_title) == "Поза постачанням"
@@ -221,7 +224,7 @@ def test_posting_full_edit_and_reports_integration(rx_session, session, catalog,
     updated_posting = session.get(models.Posting, pid)
     assert updated_posting.id_supplier == supplier.id
 
-    _, lines_after = MovementDAO.get_movements_by_catalog(device.id)
+    _, lines_after = CatalogMovementsReportService().get_movements_by_catalog(device.id)
     assert lines_after[0].supplier_title == "Сервіс-Постач"
     assert _sender_label(lines_after[0].movement, lines_after[0].supplier_title) == "Сервіс-Постач"
     assert lines_after[0].line_cost == 1100.0

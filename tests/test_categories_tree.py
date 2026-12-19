@@ -5,7 +5,7 @@ from sqlmodel import SQLModel
 from TrifleSklad import models
 from TrifleSklad.dao.product_catalog import ProductCatalogDao
 from TrifleSklad.dao.product_category import ProductCategoryDao
-from TrifleSklad.dao_legacy import ProductDAO
+from TrifleSklad.services.product import ProductService
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.product_category import ProductCategoryService
 from tests.conftest import make_unit
@@ -65,7 +65,7 @@ def test_recursive_category_filtering_and_cascade_options(session, rx_session, p
 
     # Каскадний вибір категорій за наявними одиницями піднімає всіх предків до кореня
     make_unit(session, p_deep, warehouse, owner, count=1)
-    cascade = ProductDAO.get_categories_by_owner_storage(owner.id, warehouse.id)
+    cascade = ProductService().get_categories_by_owner_storage(owner.id, warehouse.id)
     assert cascade == [
         (root.id, "Кабель"),
         (lvl1.id, "— Оптичний"),

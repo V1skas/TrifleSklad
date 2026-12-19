@@ -4,7 +4,7 @@ import pytest
 from sqlmodel import Session
 
 from TrifleSklad import models
-from TrifleSklad.dao_legacy import MovementDAO
+from TrifleSklad.services.reports.catalog_movements import CatalogMovementsReportService
 from TrifleSklad.declared import MovementsStatus, MovementsType
 from TrifleSklad.states.catalog_movements_report import CatalogMovementsReportState
 from tests.conftest import make_movement, make_unit
@@ -75,7 +75,7 @@ def test_catalog_movement_stats_and_prices(session: Session, rx_session, catalog
     )
 
     # Перевірка get_catalog_admission_prices
-    prices = MovementDAO.get_catalog_admission_prices([cable.id, device.id])
+    prices = CatalogMovementsReportService().get_catalog_admission_prices([cable.id, device.id])
     cable_prices = [p for p, _ in prices.get(cable.id, [])]
     assert cable_prices == [150.0, 120.0]  # Найсвіжіша першою, скасована (200.0) відсутня
 
@@ -83,7 +83,7 @@ def test_catalog_movement_stats_and_prices(session: Session, rx_session, catalog
     assert device_prices == [800.0]
 
     # Перевірка get_catalog_movement_stats
-    stats = MovementDAO.get_catalog_movement_stats([cable.id, device.id])
+    stats = CatalogMovementsReportService().get_catalog_movement_stats([cable.id, device.id])
 
     cable_stats = stats.get(cable.id, {})
     assert cable_stats.get(MovementsType.ADMISSION) == (2, 150.0)  # 2 одиниці, 100 + 50 = 150 м
@@ -126,7 +126,7 @@ def test_get_movements_by_catalog_and_csv(session: Session, rx_session, catalog,
     session.commit()
 
     # Перевірка MovementDAO.get_movements_by_catalog
-    total_pages, lines = MovementDAO.get_movements_by_catalog(cable.id, limit=None)
+    total_pages, lines = CatalogMovementsReportService().get_movements_by_catalog(cable.id, limit=None)
     assert len(lines) == 2
 
     # Останній за id першим: видача, потім постачання
@@ -203,8 +203,8 @@ def test_split_unit_amount_reconstruction_and_positions_count(session: Session, 
     )
 
     # Перевіряємо, що кількість позицій у діалозі дорівнює кількості рядків (2 у постачанні + 1 у видачі = 3)
-    count_items = MovementDAO.get_movements_by_catalog_count(cable.id)
-    _, lines = MovementDAO.get_movements_by_catalog(cable.id, limit=None)
+    count_items = CatalogMovementsReportService().get_movements_by_catalog_count(cable.id)
+    _, lines = CatalogMovementsReportService().get_movements_by_catalog(cable.id, limit=None)
     assert count_items == len(lines) == 3
 
     # Перевіряємо реконструкцію обсягу першої бухти на момент постачання (має бути 100 м, а не поточні 60 м)

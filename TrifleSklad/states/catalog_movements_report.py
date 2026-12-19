@@ -6,7 +6,6 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import MovementDAO
 from TrifleSklad.declared import (
     MovementsType,
     format_amount,
@@ -19,6 +18,7 @@ from TrifleSklad.movement.list_mixin import SCROLL_TOP_SCRIPT
 from TrifleSklad.services.owner import OwnerService
 from TrifleSklad.services.product_catalog import ProductCatalogService
 from TrifleSklad.services.product_category import ProductCategoryService
+from TrifleSklad.services.reports.catalog_movements import CatalogMovementsReportService
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.lookup_mixin import LOOKUP_ALL, LookupMixin
@@ -201,7 +201,7 @@ class CatalogMovementsReportState(LookupMixin, ReportDialogReturnMixin, AppState
 
     def _reload(self):
         movement_types = self.selected_movement_types or None
-        count_items = MovementDAO.get_catalog_movement_summary_count(
+        count_items = CatalogMovementsReportService().get_catalog_movement_summary_count(
             date_from=self.date_from,
             date_to=self.date_to,
             incoming_storage=self.filter_incoming_storage or None,
@@ -214,7 +214,7 @@ class CatalogMovementsReportState(LookupMixin, ReportDialogReturnMixin, AppState
             movement_types=movement_types,
             accounting=self.filter_accounting,
         )
-        self._all_pages, catalog_rows = MovementDAO.get_catalog_movement_summary_paginated(
+        self._all_pages, catalog_rows = CatalogMovementsReportService().get_catalog_movement_summary_paginated(
             page=self._current_page,
             limit=self._limit,
             count_items=count_items,
@@ -232,7 +232,7 @@ class CatalogMovementsReportState(LookupMixin, ReportDialogReturnMixin, AppState
         )
 
         catalog_ids = [r[0] for r in catalog_rows]
-        stats = MovementDAO.get_catalog_movement_stats(
+        stats = CatalogMovementsReportService().get_catalog_movement_stats(
             catalog_ids,
             date_from=self.date_from,
             date_to=self.date_to,
@@ -243,7 +243,7 @@ class CatalogMovementsReportState(LookupMixin, ReportDialogReturnMixin, AppState
             movement_types=movement_types,
             accounting=self.filter_accounting,
         )
-        prices = MovementDAO.get_catalog_admission_prices(catalog_ids)
+        prices = CatalogMovementsReportService().get_catalog_admission_prices(catalog_ids)
 
         def _fmt_stat(units: int, amount: float, divisible: bool) -> str:
             if divisible:
@@ -525,7 +525,7 @@ class CatalogMovementsReportState(LookupMixin, ReportDialogReturnMixin, AppState
         movement_types = self.selected_movement_types or None
 
         # Завантажуємо статистику для діалогу
-        stats_dict = MovementDAO.get_catalog_movement_stats(
+        stats_dict = CatalogMovementsReportService().get_catalog_movement_stats(
             [catalog_id],
             date_from=self.date_from,
             date_to=self.date_to,
@@ -571,7 +571,7 @@ class CatalogMovementsReportState(LookupMixin, ReportDialogReturnMixin, AppState
         self.dialog_written_off = _fmt_dlg_stat(wo_u, wo_a)
 
         # Динаміка цін постачання (останні три різні ціни)
-        prices_dict = MovementDAO.get_catalog_admission_prices([catalog_id])
+        prices_dict = CatalogMovementsReportService().get_catalog_admission_prices([catalog_id])
         prices_list = prices_dict.get(catalog_id, [])
         distinct_prices: List[float] = []
         for p, _ in prices_list:
@@ -585,7 +585,7 @@ class CatalogMovementsReportState(LookupMixin, ReportDialogReturnMixin, AppState
         else:
             self.dialog_price_history = "—"
 
-        count_items = MovementDAO.get_movements_by_catalog_count(
+        count_items = CatalogMovementsReportService().get_movements_by_catalog_count(
             catalog_id,
             date_from=self.date_from,
             date_to=self.date_to,
@@ -601,7 +601,7 @@ class CatalogMovementsReportState(LookupMixin, ReportDialogReturnMixin, AppState
             total_pages = max(1, (count_items + self._dialog_limit - 1) // self._dialog_limit)
             if self._dialog_current_page > total_pages:
                 self._dialog_current_page = total_pages
-        self._dialog_all_pages, lines = MovementDAO.get_movements_by_catalog(
+        self._dialog_all_pages, lines = CatalogMovementsReportService().get_movements_by_catalog(
             catalog_id,
             page=self._dialog_current_page,
             limit=self._dialog_limit,
@@ -697,7 +697,7 @@ class CatalogMovementsReportState(LookupMixin, ReportDialogReturnMixin, AppState
         catalog = ProductCatalogService().get_by_id(self.selected_catalog_id, with_del=True)
         divisible = catalog.divisible if catalog else False
 
-        _, lines = MovementDAO.get_movements_by_catalog(
+        _, lines = CatalogMovementsReportService().get_movements_by_catalog(
             self.selected_catalog_id,
             page=1,
             limit=None,
@@ -742,7 +742,7 @@ class CatalogMovementsReportState(LookupMixin, ReportDialogReturnMixin, AppState
 
     @rx.event
     def export_all_csv(self):
-        lines = MovementDAO.get_all_catalog_movements(
+        lines = CatalogMovementsReportService().get_all_catalog_movements(
             date_from=self.date_from,
             date_to=self.date_to,
             incoming_storage=self.filter_incoming_storage or None,

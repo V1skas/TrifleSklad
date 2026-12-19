@@ -4,7 +4,7 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import MovementDAO, ProductDAO
+from TrifleSklad.dao_legacy import MovementDAO
 from TrifleSklad.declared import (
     format_amount,
     measure_unit,
@@ -13,6 +13,8 @@ from TrifleSklad.declared import (
 )
 from TrifleSklad.models import Product
 from TrifleSklad.movement.list_mixin import ALL, SCROLL_TOP_SCRIPT
+from TrifleSklad.services.product import ProductService
+from TrifleSklad.services.reports.units import UnitsReportService
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.lookup_mixin import LOOKUP_ALL, LookupMixin
@@ -73,10 +75,10 @@ class ListUnitsReportState(LookupMixin, AppState):
         return None
 
     def _load_list(self):
-        count_items = ProductDAO.get_units_count(
+        count_items = UnitsReportService().get_units_count(
             self.search_str, self._catalog_filter(), accounting=self.filter_accounting
         )
-        self._all_pages, self.items = ProductDAO.get_units_paginated(
+        self._all_pages, self.items = UnitsReportService().get_units_paginated(
             page=self._current_page,
             limit=self._limit,
             count_items=count_items,
@@ -186,12 +188,12 @@ class ViewUnitsReportState(AppState):
     history_rows: List[Tuple[str, str, str, str, str, str, str]] = []
 
     def _load_unit(self, id: int):
-        self.unit = ProductDAO.get_by_id_with_relationships(id)
+        self.unit = ProductService().get_by_id_with_relationships(id)
         if self.unit is None:
             self.history_rows = []
             self.acquisition_cost = None
             return
-        self.acquisition_cost = ProductDAO.get_acquisition_cost(id)
+        self.acquisition_cost = ProductService().get_acquisition_cost(id)
         rows: List[Tuple[str, str, str, str, str, str, str]] = []
         for m in MovementDAO.get_history_by_product_id(id):
             type_title = movements_type_list.get(m.type, "—")

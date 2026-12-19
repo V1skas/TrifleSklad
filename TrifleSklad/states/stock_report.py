@@ -4,7 +4,6 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import ProductDAO
 from TrifleSklad.declared import (
     StorageType,
     format_amount,
@@ -15,6 +14,7 @@ from TrifleSklad.declared import (
 from TrifleSklad.services.owner import OwnerService
 from TrifleSklad.services.product_catalog import ProductCatalogService
 from TrifleSklad.services.product_category import ProductCategoryService
+from TrifleSklad.services.reports.stock import StockReportService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.lookup_mixin import LOOKUP_ALL, LookupMixin
@@ -169,7 +169,7 @@ class StockReportState(LookupMixin, ReportDialogReturnMixin, AppState):
             )
 
     def _reload(self):
-        grouped = ProductDAO.get_stock_grouped(
+        grouped = StockReportService().get_stock_grouped(
             int(self.filter_catalog) if self.filter_catalog else None,
             int(self.filter_storage) if self.filter_storage else None,
             int(self.filter_owner) if self.filter_owner else None,
@@ -343,7 +343,7 @@ class StockReportState(LookupMixin, ReportDialogReturnMixin, AppState):
     def _load_units(self, catalog_id: int, title: str) -> None:
         self.selected_title = title
         self.selected_catalog_id = catalog_id
-        units = ProductDAO.get_stock_units(
+        units = StockReportService().get_stock_units(
             catalog_id,
             int(self.filter_storage) if self.filter_storage else None,
             int(self.filter_owner) if self.filter_owner else None,

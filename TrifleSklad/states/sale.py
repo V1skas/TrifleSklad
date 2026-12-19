@@ -6,7 +6,6 @@ from TrifleSklad import routes
 from TrifleSklad.actions import Action
 from TrifleSklad.dao_legacy import (
     MovementDAO,
-    ProductDAO,
     SaleDAO,
 )
 from TrifleSklad.declared import (
@@ -27,6 +26,7 @@ from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
 from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.product import ProductService
 from TrifleSklad.services.request import RequestService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.services.worker import WorkerService
@@ -306,7 +306,7 @@ class ViewSaleState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
             yield rx.toast.error(text)
             return
 
-        ProductDAO.undelete_list(list_id_products)
+        ProductService().undelete_list(list_id_products)
         RequestService().revert_completion_by_movement(self.item.id, self.user.login)
         yield rx.toast.success("Продаж скасовано!")
         yield ListSaleState.on_load()
@@ -647,8 +647,8 @@ class AddSaleState(LookupCreatorsMixin, LookupMixin, AppState):
         flag, text, id = SaleDAO.add_one(form_data, self.user.login)
         if flag:
             serials = {p.id: p.serial_number for p in products_list}
-            ProductDAO.update_serial_numbers(serials)
-            ProductDAO.delete_list(list_id_products)
+            ProductService().update_serial_numbers(serials)
+            ProductService().delete_list(list_id_products)
             if self.selected_request_id != "":
                 RequestService().mark_completed(int(self.selected_request_id), id, self.user.login)
             if keep:

@@ -2,7 +2,7 @@ import pytest
 
 from TrifleSklad import models
 from TrifleSklad.audit import get_audit_history, parse_changes
-from TrifleSklad.dao_legacy import ProductDAO
+from TrifleSklad.services.product import ProductService
 from TrifleSklad.declared import MovementsType, RequestStatus
 from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
@@ -54,7 +54,7 @@ def test_available_warehouse_units_filter(session, rx_session, catalog, places):
     _u_site = make_unit(session, device, site, owner, serial="SN-SITE")
     _u_del = make_unit(session, device, warehouse, owner, serial="SN-DEL", is_deleted=True)
 
-    available = ProductDAO.get_available_on_warehouses_by_catalog(device.id)
+    available = ProductService().get_available_on_warehouses_by_catalog(device.id)
     assert [u.id for u in available] == [u_wh1.id, u_wh2.id]
     assert available[0].storage.title == "Склад №1"
     assert available[0].owner.title == "Власник"

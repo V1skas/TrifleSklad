@@ -22,13 +22,14 @@ from TrifleSklad.dao_legacy import (
     ClientIssueDAO,
     IssueDAO,
     MovementDAO,
-    ProductDAO,
     SaleDAO,
     SaleReturnDAO,
 )
 from TrifleSklad.declared import MovementsStatus, MovementsType
 from TrifleSklad.models import _register_sqlite_unicode_functions
 from TrifleSklad.services.audit import AuditService
+from TrifleSklad.services.reports.stock import StockReportService
+from TrifleSklad.services.reports.units import UnitsReportService
 from TrifleSklad.states.catalog_movements_report import CatalogMovementsReportState
 from TrifleSklad.states.stock_by_date_report import StockByDateReportState
 from TrifleSklad.states.stock_report import StockReportState
@@ -167,20 +168,20 @@ def test_database_sorting_reports(rx_session, session, places):
     u_c = make_unit(session, cat_c, warehouse, owner, count=200, serial="SN-C")
 
     # get_stock_grouped
-    stock_title_asc = ProductDAO.get_stock_grouped(sort_by="title", sort_dir="asc")
+    stock_title_asc = StockReportService().get_stock_grouped(sort_by="title", sort_dir="asc")
     titles_asc = [r[1] for r in stock_title_asc if r[1] in ("Акумулятор", "Блок живлення", "Вмикач")]
     assert titles_asc == ["Акумулятор", "Блок живлення", "Вмикач"]
 
-    stock_title_desc = ProductDAO.get_stock_grouped(sort_by="title", sort_dir="desc")
+    stock_title_desc = StockReportService().get_stock_grouped(sort_by="title", sort_dir="desc")
     titles_desc = [r[1] for r in stock_title_desc if r[1] in ("Акумулятор", "Блок живлення", "Вмикач")]
     assert titles_desc == ["Вмикач", "Блок живлення", "Акумулятор"]
 
-    stock_cnt_asc = ProductDAO.get_stock_grouped(sort_by="total_count", sort_dir="asc")
+    stock_cnt_asc = StockReportService().get_stock_grouped(sort_by="total_count", sort_dir="asc")
     cnts_asc = [r[3] for r in stock_cnt_asc if r[1] in ("Акумулятор", "Блок живлення", "Вмикач")]
     assert cnts_asc == [50.0, 100.0, 200.0]
 
     # get_units_paginated
-    _, units_ser_desc = ProductDAO.get_units_paginated(sort_by="serial_number", sort_dir="desc")
+    _, units_ser_desc = UnitsReportService().get_units_paginated(sort_by="serial_number", sort_dir="desc")
     serials_desc = [u.serial_number for u in units_ser_desc if u.serial_number in ("SN-A", "SN-B", "SN-C")]
     assert serials_desc == ["SN-C", "SN-B", "SN-A"]
 

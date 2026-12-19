@@ -2,7 +2,6 @@ from typing import Dict, List, Optional, Tuple
 
 import reflex as rx
 
-from TrifleSklad.dao_legacy import ProductDAO
 from TrifleSklad.declared import (
     format_amount,
     format_transferred_qty,
@@ -11,6 +10,8 @@ from TrifleSklad.declared import (
 )
 from TrifleSklad.models import Product
 from TrifleSklad.movement.products_selector.backend import ProductsSelectorState
+from TrifleSklad.services.errors import ServiceError
+from TrifleSklad.services.product import ProductService
 
 
 class ProductsMovementListState(rx.State):
@@ -506,9 +507,10 @@ class ProductsMovementListState(rx.State):
         for product in self.items:
             if self._is_divisible(product) and self.split_mode.get(product.id, False):
                 amount = int(self.split_amount.get(product.id, "0"))
-                flag, text, child = ProductDAO.split_product(product.id, amount)
-                if not flag or child is None:
-                    return False, text, []
+                try:
+                    child = ProductService().split_product(product.id, amount)
+                except ServiceError as e:
+                    return False, str(e), []
                 child.product_catalog = product.product_catalog
                 resolved.append(child)
             else:

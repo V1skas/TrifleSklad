@@ -6,9 +6,9 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import ProductDAO
 from TrifleSklad.declared import StorageType, format_amount
 from TrifleSklad.services.product_category import ProductCategoryService
+from TrifleSklad.services.reports.stock_by_date import StockByDateReportService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.lookup_mixin import LOOKUP_ALL, LookupMixin
@@ -139,7 +139,7 @@ class StockByDateReportState(LookupMixin, ReportDialogReturnMixin, AppState):
             )
 
     def _reload(self):
-        grouped = ProductDAO.get_stock_on_date_grouped(
+        grouped = StockByDateReportService().get_stock_on_date_grouped(
             target_date=self.target_date or None,
             storage_id=int(self.filter_storage) if self.filter_storage else None,
             exclude_types=self._excluded_types(),
@@ -317,7 +317,7 @@ class StockByDateReportState(LookupMixin, ReportDialogReturnMixin, AppState):
     def _load_storages(self, catalog_id: int, catalog_title: str) -> None:
         self.selected_catalog_id = catalog_id
         self.selected_catalog_title = catalog_title
-        rows = ProductDAO.get_stock_on_date_by_storage(
+        rows = StockByDateReportService().get_stock_on_date_by_storage(
             target_date=self.target_date or None,
             catalog_id=catalog_id,
             storage_id=int(self.filter_storage) if self.filter_storage else None,
@@ -387,7 +387,7 @@ class StockByDateReportState(LookupMixin, ReportDialogReturnMixin, AppState):
     def _load_units(self, storage_id: int, storage_title: str) -> None:
         self.selected_storage_id = storage_id
         self.selected_storage_title = storage_title
-        units = ProductDAO.get_stock_on_date_units(
+        units = StockByDateReportService().get_stock_on_date_units(
             target_date=self.target_date or None,
             catalog_id=self.selected_catalog_id,
             storage_id=storage_id,
@@ -439,7 +439,7 @@ class StockByDateReportState(LookupMixin, ReportDialogReturnMixin, AppState):
         налаштування `export_split_by_storage`."""
         self.is_export_dialog_open = False
 
-        grouped = ProductDAO.get_stock_on_date_grouped(
+        grouped = StockByDateReportService().get_stock_on_date_grouped(
             target_date=self.target_date or None,
             storage_id=int(self.filter_storage) if self.filter_storage else None,
             exclude_types=self._excluded_types(),
@@ -486,7 +486,7 @@ class StockByDateReportState(LookupMixin, ReportDialogReturnMixin, AppState):
                     "Од. виміру",
                 ]
             )
-            by_storage = ProductDAO.get_stock_on_date_by_storage(
+            by_storage = StockByDateReportService().get_stock_on_date_by_storage(
                 target_date=self.target_date or None,
                 storage_id=int(self.filter_storage) if self.filter_storage else None,
                 exclude_types=self._excluded_types(),
@@ -548,7 +548,7 @@ class StockByDateReportState(LookupMixin, ReportDialogReturnMixin, AppState):
         if self.selected_catalog_id == -1:
             return
 
-        by_storage = ProductDAO.get_stock_on_date_by_storage(
+        by_storage = StockByDateReportService().get_stock_on_date_by_storage(
             target_date=self.target_date or None,
             catalog_id=self.selected_catalog_id,
             storage_id=int(self.filter_storage) if self.filter_storage else None,

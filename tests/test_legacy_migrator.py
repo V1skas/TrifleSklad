@@ -11,7 +11,9 @@ from sqlmodel import select
 
 from TrifleSklad import models
 from TrifleSklad.dao.storage import StorageDao
-from TrifleSklad.dao_legacy import ProductDAO
+from TrifleSklad.services.product import ProductService
+from TrifleSklad.services.reports.stock import StockReportService
+from TrifleSklad.services.reports.stock_by_date import StockByDateReportService
 from TrifleSklad.declared import MovementsStatus, MovementsType, StorageType
 from TrifleSklad.services.audit import AuditService
 from scripts.legacy_migrator import (
@@ -149,24 +151,24 @@ def test_migrator_contours_usd_sanitizer_lot_pricing_and_audit(rx_session, sessi
     ).one()
     assert bulk_prod.product_catalog.no_fixed_capacity is True
     assert bulk_prod.product_catalog.divisible is True
-    assert ProductDAO.get_acquisition_cost(bulk_prod.id) == 1806.0
+    assert ProductService().get_acquisition_cost(bulk_prod.id) == 1806.0
 
     tf_bulk_prod = session.exec(
         select(models.Product).where(models.Product.count == 50.0)
     ).one()
     assert tf_bulk_prod.storage.title == "ТФ Центр"
     assert tf_bulk_prod.serial_number == ""
-    assert ProductDAO.get_acquisition_cost(tf_bulk_prod.id) == 500.0
+    assert ProductService().get_acquisition_cost(tf_bulk_prod.id) == 500.0
 
     cl_bulk_prod = session.exec(
         select(models.Product).where(models.Product.count == 10.0)
     ).one()
     assert cl_bulk_prod.storage.title == "Медикум"
     assert cl_bulk_prod.serial_number == ""
-    assert ProductDAO.get_acquisition_cost(cl_bulk_prod.id) == 120.0
+    assert ProductService().get_acquisition_cost(cl_bulk_prod.id) == 120.0
 
     # Звіти працюють штатно на перенесених даних (сумарний залишок кабелю 150.5 + 50 + 10 = 210.5 м у 3 одиницях)
-    stock = ProductDAO.get_stock_grouped(accounting="excluded")
+    stock = StockReportService().get_stock_grouped(accounting="excluded")
     assert len(stock) == 3
     cable_stock = [row for row in stock if row[1] == "Оптика 8 волокон"][0]
     assert cable_stock[3] == 210.5
@@ -547,19 +549,19 @@ def test_migrator_two_pass_delta_transitions_split_and_prod_guard(rx_session, se
     assert touched_after.id_storage == tf_st.id
 
     # Історичні звіти по бухті на складі: на 2026-12-05 -> 150.5 м (всього 210.5 м), на 2026-12-10 -> 100.5 м (всього 160.5 м)
-    stock_before_wh = ProductDAO.get_stock_on_date_grouped(
+    stock_before_wh = StockByDateReportService().get_stock_on_date_grouped(
         target_date="2026-12-05", storage_id=wh_st.id, search="Оптика 8 волокон", accounting="excluded"
     )
-    stock_after_wh = ProductDAO.get_stock_on_date_grouped(
+    stock_after_wh = StockByDateReportService().get_stock_on_date_grouped(
         target_date="2026-12-10", storage_id=wh_st.id, search="Оптика 8 волокон", accounting="excluded"
     )
     assert stock_before_wh[0][3] == 150.5
     assert stock_after_wh[0][3] == 100.5
 
-    stock_before_all = ProductDAO.get_stock_on_date_grouped(
+    stock_before_all = StockByDateReportService().get_stock_on_date_grouped(
         target_date="2026-12-05", search="Оптика 8 волокон", accounting="excluded"
     )
-    stock_after_all = ProductDAO.get_stock_on_date_grouped(
+    stock_after_all = StockByDateReportService().get_stock_on_date_grouped(
         target_date="2026-12-10", search="Оптика 8 волокон", accounting="excluded"
     )
     assert stock_before_all[0][3] == 210.5
@@ -567,7 +569,7 @@ def test_migrator_two_pass_delta_transitions_split_and_prod_guard(rx_session, se
 
     # Нова USD позиція за ручним курсом 2026-12-12=42.5: 10 * 42.5 = 425.00
     new_p = session.exec(select(models.Product).where(models.Product.serial_number == "SN-NEW-DELTA")).one()
-    assert ProductDAO.get_acquisition_cost(new_p.id) == 425.0
+    assert ProductService().get_acquisition_cost(new_p.id) == 425.0
 
     # Pass 3 (повторний прогін того самого snap2): 0 змін!
     movs_before = len(session.exec(select(models.Movement)).all())
@@ -773,7 +775,7 @@ def test_migrator_prod_backfill_bulk_b_and_c_preserves_prod_edits_and_is_idempot
         .where(models.Product.id_storage == unknown_cl.id)
         .where(models.Product.count == 35.0)
     ).one()
-    assert ProductDAO.get_acquisition_cost(p_unknown_cl.id) == 420.0  # 35.0 * 12.0 грн
+    assert ProductService().get_acquisition_cost(p_unknown_cl.id) == 420.0  # 35.0 * 12.0 грн
 
     # 4. Повторний запуск (Pass 3) по тому самому дампу — 100% no-op
     total_prods = len(session.exec(select(models.Product)).all())
@@ -910,7 +912,7 @@ def test_migrator_bulk_remarks_yaml_project_number_one_to_one_and_indivisible_un
     ).all()
     assert len(splitter_prods) == 4
     assert all(p.count == 1.0 and p.serial_number == "" and p.excluded_from_accounting is True for p in splitter_prods)
-    assert all(ProductDAO.get_acquisition_cost(p.id) == 150.0 for p in splitter_prods)
+    assert all(ProductService().get_acquisition_cost(p.id) == 150.0 for p in splitter_prods)
 
     # Усі 4 розгорнуті одиниці зареєстровані в legacy_migration_map
     splitter_maps = session.exec(

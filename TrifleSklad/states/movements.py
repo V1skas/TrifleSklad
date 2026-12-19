@@ -4,7 +4,7 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import MovementDAO, ProductDAO
+from TrifleSklad.dao_legacy import MovementDAO
 from TrifleSklad.declared import (
     MovementsStatus,
     MovementsType,
@@ -19,6 +19,7 @@ from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
 from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.product import ProductService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
@@ -420,8 +421,8 @@ class AddMovementsState(LookupCreatorsMixin, LookupMixin, AppState):
                 if p.product_catalog is not None and p.product_catalog.uniq
                 and p.serial_number not in (None, "")
             }
-            ProductDAO.update_serial_numbers(serials)
-            ProductDAO.update_owner_storage(
+            ProductService().update_serial_numbers(serials)
+            ProductService().update_owner_storage(
                 list_id_products,
                 int(self.id_destination_owner),
                 int(self.id_destination_storage),

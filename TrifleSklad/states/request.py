@@ -6,7 +6,6 @@ import TrifleSklad.routes as routes
 from TrifleSklad.actions import Action as ActionEnum
 from TrifleSklad.dao_legacy import (
     IssueDAO,
-    ProductDAO,
     SaleDAO,
 )
 from TrifleSklad.declared import (
@@ -32,6 +31,7 @@ from TrifleSklad.models import (
 from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.product import ProductService
 from TrifleSklad.services.product_catalog import ProductCatalogService
 from TrifleSklad.services.product_category import ProductCategoryService
 from TrifleSklad.services.request import RequestService
@@ -415,7 +415,7 @@ class _RequestFormState(LookupMixin, rx.State, mixin=True):
         for pos in self.positions:
             unit_ids = pos[4] if len(pos) > 4 and pos[4] else []
             if unit_ids:
-                first_product = ProductDAO.get_available_on_warehouses_by_catalog(
+                first_product = ProductService().get_available_on_warehouses_by_catalog(
                     pos[0], include_ids=[unit_ids[0]]
                 )
                 target = next((u for u in first_product if u.id == unit_ids[0]), None)
@@ -715,7 +715,7 @@ class _RequestFormState(LookupMixin, rx.State, mixin=True):
             self.unit_filter_owner = "all"
         if value != "" and value.isdigit():
             cid = int(value)
-            units = ProductDAO.get_available_on_warehouses_by_catalog(cid)
+            units = ProductService().get_available_on_warehouses_by_catalog(cid)
             info = self._catalog_info.get(cid)
             if info is None:
                 cat_obj = ProductCatalogService().get_by_id(cid)
@@ -1466,10 +1466,10 @@ class ProcessRequestsState(LookupMixin, AppState):
                 yield rx.toast.error(text)
                 return
             serials = {p.id: p.serial_number for p in products_list}
-            ProductDAO.update_serial_numbers(serials)
+            ProductService().update_serial_numbers(serials)
             # Видача: витратний (неунікальний) ТМЦ списується на місці (спожитий),
             # унікальний (серійний) — переміщується на призначення.
-            ProductDAO.apply_issue_relocation(
+            ProductService().apply_issue_relocation(
                 products_list, int(self.id_incoming_owner), int(self.item.id_destination_storage)
             )
         else:
@@ -1495,8 +1495,8 @@ class ProcessRequestsState(LookupMixin, AppState):
                 yield rx.toast.error(text)
                 return
             serials = {p.id: p.serial_number for p in products_list}
-            ProductDAO.update_serial_numbers(serials)
-            ProductDAO.delete_list(list_id_products)
+            ProductService().update_serial_numbers(serials)
+            ProductService().delete_list(list_id_products)
 
         RequestService().mark_completed(self.item.id, movement_id, login)
         yield rx.toast.success("Заявку виконано, рух сформовано!")

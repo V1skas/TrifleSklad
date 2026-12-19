@@ -4,7 +4,7 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import MovementDAO, ProductDAO
+from TrifleSklad.dao_legacy import MovementDAO
 from TrifleSklad.declared import (
     MovementsStatus,
     MovementsType,
@@ -19,6 +19,7 @@ from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
 from TrifleSklad.services.owner import OwnerService
+from TrifleSklad.services.product import ProductService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
@@ -174,7 +175,7 @@ class ViewWriteOffState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
             yield rx.toast.error(text)
             return
 
-        ProductDAO.undelete_list(list_id_products)
+        ProductService().undelete_list(list_id_products)
         yield rx.toast.success("Списання скасовано!")
         yield ListWriteOffState.on_load()
         yield rx.redirect(f"{routes.MOVEMENT_WRITE_OFFS_VIEW_ID}{self.item.id}")
@@ -365,8 +366,8 @@ class AddWriteOffState(LookupCreatorsMixin, LookupMixin, AppState):
                 for p in products_list
                 if p.product_catalog is not None and p.product_catalog.uniq
             }
-            ProductDAO.update_serial_numbers(serials)
-            ProductDAO.delete_list(list_id_item_for_delete)
+            ProductService().update_serial_numbers(serials)
+            ProductService().delete_list(list_id_item_for_delete)
             if keep:
                 await self._reset_for_continue()
                 yield rx.toast.success("Списання проведено!")

@@ -6,7 +6,6 @@ from TrifleSklad import routes
 from TrifleSklad.actions import Action
 from TrifleSklad.dao_legacy import (
     MovementDAO,
-    ProductDAO,
     SaleDAO,
     SaleReturnDAO,
 )
@@ -22,6 +21,7 @@ from TrifleSklad.models import Movement, Product, SaleReturn
 from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
+from TrifleSklad.services.product import ProductService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
@@ -244,7 +244,7 @@ class ViewSaleReturnsState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
             yield rx.toast.error(text)
             return
 
-        ProductDAO.delete_list(list_id_products)
+        ProductService().delete_list(list_id_products)
         yield rx.toast.success("Повернення продажу скасовано!")
         yield ListSaleReturnsState.on_load()
         yield rx.redirect(f"{routes.MOVEMENT_SALE_RETURNS_VIEW_ID}{self.item.id}")
@@ -548,7 +548,7 @@ class AddSaleReturnsState(LookupMixin, AppState):
 
         flag, text, id = SaleReturnDAO.add_one(form_data, self.user.login)
         if flag:
-            ProductDAO.set_excluded_flags(
+            ProductService().set_excluded_flags(
                 {uid: self.excluded.get(uid, False) for uid in selected_ids}
             )
             yield rx.toast.success("Повернення продажу проведено!")
@@ -851,7 +851,7 @@ class EditSaleReturnsState(FullEditMixin, LookupMixin, AppState):
             except ServiceError as e:
                 yield rx.toast.error(str(e))
                 return
-            ProductDAO.set_excluded_flags(
+            ProductService().set_excluded_flags(
                 {uid: self.excluded.get(uid, False) for uid in selected_ids}
             )
             yield rx.toast.success("Повернення продажу змінено!")

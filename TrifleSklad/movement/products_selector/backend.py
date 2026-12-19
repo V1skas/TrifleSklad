@@ -2,9 +2,9 @@ from typing import Dict, List, Tuple
 
 import reflex as rx
 
-from TrifleSklad.dao_legacy import ProductDAO
 from TrifleSklad.declared import format_amount, measure_unit, whole_unit_label
 from TrifleSklad.models import Product
+from TrifleSklad.services.product import ProductService
 from TrifleSklad.services.product_catalog import ProductCatalogService
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.lookup_mixin import LookupMixin
@@ -274,7 +274,7 @@ class ProductsSelectorState(LookupMixin, rx.State):
             self.total_units = 0
             self.total_measure = 0
             return
-        self.total_units, self.total_measure = ProductDAO.get_stock_totals_by_owner_storage(
+        self.total_units, self.total_measure = ProductService().get_stock_totals_by_owner_storage(
             self.filter_by_owner, self.filter_by_storage, catalog_id, list(self.exclude_products)
         )
 
@@ -284,7 +284,7 @@ class ProductsSelectorState(LookupMixin, rx.State):
         if reset:
             self._offset = 0
             self.available = []
-        items, has_more = ProductDAO.get_filtered_paginated_by_owner_storage(
+        items, has_more = ProductService().get_filtered_paginated_by_owner_storage(
             owner_id=self.filter_by_owner,
             storage_id=self.filter_by_storage,
             exclude_ids=self._excluded_ids(),
@@ -307,7 +307,7 @@ class ProductsSelectorState(LookupMixin, rx.State):
         # одиниць у список не потрапляє (TS-59).
         self.category_options = [
             (title, str(cid))
-            for cid, title in ProductDAO.get_categories_by_owner_storage(
+            for cid, title in ProductService().get_categories_by_owner_storage(
                 self.filter_by_owner, self.filter_by_storage, self._excluded_ids()
             )
         ]
@@ -353,7 +353,7 @@ class ProductsSelectorState(LookupMixin, rx.State):
             self.filter_category = ALL
             self.filter_catalog = ALL
         if self._catalog_id_value() != -1:
-            units_avail, _ = ProductDAO.get_stock_totals_by_owner_storage(
+            units_avail, _ = ProductService().get_stock_totals_by_owner_storage(
                 self.filter_by_owner,
                 self.filter_by_storage,
                 self._catalog_id_value(),
@@ -501,7 +501,7 @@ class ProductsSelectorState(LookupMixin, rx.State):
         # Знімаємо всі поточні обрані цієї позиції каталогу (повертаємо назад).
         self._deselect_current_catalog()
         # Добираємо потрібну кількість одиниць (для подільного — лише повні).
-        units = ProductDAO.get_units_for_mass_select(
+        units = ProductService().get_units_for_mass_select(
             owner_id=self.filter_by_owner,
             storage_id=self.filter_by_storage,
             catalog_id=self._catalog_id_value(),
@@ -538,7 +538,7 @@ class ProductsSelectorState(LookupMixin, rx.State):
         yield
 
         self._deselect_current_catalog()
-        units = ProductDAO.get_units_for_measure(
+        units = ProductService().get_units_for_measure(
             owner_id=self.filter_by_owner,
             storage_id=self.filter_by_storage,
             catalog_id=self._catalog_id_value(),
