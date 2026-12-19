@@ -341,7 +341,7 @@ def sortable_column_header(
     idx_val = state.sort_indices[column]
     return rx.table.column_header_cell(
         rx.hstack(
-            rx.text(label, weight="bold", white_space="nowrap"),
+            rx.text(label, weight="bold", white_space=props.get("white_space", "nowrap")),
             rx.cond(
                 dir_val,
                 rx.hstack(

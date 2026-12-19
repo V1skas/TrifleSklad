@@ -132,3 +132,8 @@
 .trifle-combobox-option[aria-selected="true"][data-highlighted="true"] {
   background-color: var(--accent-4);
 }
+
+.trifle-solid-dialog {
+  background-color: var(--color-panel-solid, #ffffff) !important;
+  backdrop-filter: none !important;
+}

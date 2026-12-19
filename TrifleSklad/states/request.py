@@ -268,7 +268,10 @@ class ListRequestsState(AppState):
     def _reload(self):
         author = None if self.can_see_all else self.user.login
         self._all_pages, self.items = RequestService().get_paginated(
-            self._current_page, self._limit, self.selected_statuses, author
+            page=self._current_page,
+            limit=self._limit,
+            statuses=self.selected_statuses,
+            author_login=author,
         )
 
     @rx.event

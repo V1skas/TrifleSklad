@@ -133,7 +133,9 @@ class MovementEditService:
         except (TypeError, ValueError):
             return Editability(False, "bad_date", "Некоректна дата руху — повне редагування недоступне.")
         days = (now_local().date() - movement_date).days
-        window_days = SettingsService.get_int("movement_full_edit_window_days")
+        window_days = SettingsService.get_int(
+            "movement_full_edit_window_days", session=session
+        )
         if days > window_days:
             return Editability(
                 False,

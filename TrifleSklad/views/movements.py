@@ -31,18 +31,24 @@ from TrifleSklad.views.templates.layouts import field_row, header_subpage, page_
 
 
 def _table_row(item: Movement) -> rx.Component:
+    wrap_cell_style = {"white_space": "normal", "word_break": "break-word"}
     return rx.table.row(
         rx.table.cell(rx.text(item.id), width="1%", white_space="nowrap"),
         rx.table.row_header_cell(
             rx.text(item.date, white_space="nowrap"),
             align="left",
+            width="1%",
             white_space="nowrap",
         ),
-        rx.table.cell(rx.text(item.incoming_storage.title)),
-        rx.table.cell(rx.text(item.incoming_owner.title)),
-        rx.table.cell(rx.text(item.destination_storage.title)),
-        rx.table.cell(rx.text(item.destination_owner.title)),
-        rx.table.cell(rx.text(ListMovementsState.get_movement_statuses[item.status]), white_space="nowrap"),
+        rx.table.cell(rx.text(item.incoming_storage.title), **wrap_cell_style),
+        rx.table.cell(rx.text(item.incoming_owner.title), **wrap_cell_style),
+        rx.table.cell(rx.text(item.destination_storage.title), **wrap_cell_style),
+        rx.table.cell(rx.text(item.destination_owner.title), **wrap_cell_style),
+        rx.table.cell(
+            rx.text(ListMovementsState.get_movement_statuses[item.status]),
+            width="1%",
+            white_space="nowrap",
+        ),
         on_click=rx.redirect(f"{routes.MOVEMENT_MOVEMENTS_VIEW_ID}{item.id}"),
         cursor="pointer",
         _hover={"background_color": rx.color("accent", 3)},
@@ -63,12 +69,12 @@ def _table() -> rx.Component:
         rx.table.header(
             rx.table.row(
                 _header("№", "id", width="1%", white_space="nowrap"),
-                _header("Дата", "date", white_space="nowrap"),
-                _header("Склад відправлення", "incoming_storage"),
-                _header("Власник відправлення", "incoming_owner"),
-                _header("Склад призначення", "destination_storage"),
-                _header("Власник призначення", "destination_owner"),
-                _header("Статус", "status", white_space="nowrap"),
+                _header("Дата", "date", width="1%", white_space="nowrap"),
+                _header("Склад відправлення", "incoming_storage", white_space="normal", word_break="break-word"),
+                _header("Власник відправлення", "incoming_owner", white_space="normal", word_break="break-word"),
+                _header("Склад призначення", "destination_storage", white_space="normal", word_break="break-word"),
+                _header("Власник призначення", "destination_owner", white_space="normal", word_break="break-word"),
+                _header("Статус", "status", width="1%", white_space="nowrap"),
             ),
             background_color=rx.color("accent", 9),
         ),

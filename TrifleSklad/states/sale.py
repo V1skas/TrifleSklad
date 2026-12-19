@@ -8,7 +8,6 @@ from TrifleSklad.declared import (
     MovementsStatus,
     MovementsType,
     StorageType,
-    format_request_qty,
     format_transferred_qty,
     measure_unit,
     movements_status_list,

@@ -548,3 +548,46 @@ def test_request_service_lifecycle_completion_revert_and_delete(session, rx_sess
     assert svc.delete_one(created.id, "admin") is True
     assert svc.get_by_id_with_relationships(created.id) is None
 
+
+def test_list_request_state_reload_passes_kwargs(rx_session, session, catalog, places):
+    """Регресія TS-86: ListRequestState._reload() передає іменовані аргументи
+    у RequestService.get_paginated (інакше TypeError на /catalog/requests/)."""
+    import reflex as rx
+
+    from TrifleSklad.actions import Action
+    from TrifleSklad.states.app import AppState
+    from TrifleSklad.states.request import ListRequestsState
+
+    _, device = catalog
+    _, _, site, _, _ = places
+    worker = models.Worker(fio="Тестовий Отримувач")
+    session.add(worker)
+    session.commit()
+
+    RequestService().add_one(
+        models.Request(
+            type=MovementsType.ISSUE,
+            id_author="admin",
+            id_responsible=worker.id,
+            id_destination_storage=site.id,
+            date="2026-10-26",
+            status=RequestStatus.NEW,
+            products_catalog=[
+                models.RequestProductsCatalog(id_product_catalog=device.id, count=1),
+            ],
+        ),
+        "admin",
+    )
+
+    root = rx.State(_reflex_internal_init=True)
+    app_state = root.get_substate(AppState.get_full_name().split("."))
+    app_state.auth_token = "test-token"
+    app_state.user = session.get(models.User, "admin")
+    app_state.user_actions = [Action.REQUESTS_LIST.value]
+
+    state = root.get_substate(ListRequestsState.get_full_name().split("."))
+    state._reload()
+    assert state._all_pages == 1
+    assert len(state.items) == 1
+
+

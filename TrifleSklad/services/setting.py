@@ -31,7 +31,7 @@ class SettingsService:
         return {spec.key: spec.default for spec in SETTINGS_SPECS}
 
     @classmethod
-    def _load_all_typed(cls) -> Dict[str, Any]:
+    def _load_all_typed(cls, session=None) -> Dict[str, Any]:
         now_mono = time.monotonic()
         with cls._lock:
             if cls._cache is not None and (now_mono - cls._loaded_at) < cls._TTL_SECONDS:
@@ -39,8 +39,11 @@ class SettingsService:
 
             values = cls._defaults_map()
             try:
-                with rx.session() as session:
+                if session is not None:
                     rows = SettingDao.get_all(session)
+                else:
+                    with rx.session() as local_session:
+                        rows = SettingDao.get_all(local_session)
                 for key, spec in SETTINGS_BY_KEY.items():
                     row = rows.get(key)
                     if row is None:
@@ -60,24 +63,24 @@ class SettingsService:
             return dict(cls._cache)
 
     @classmethod
-    def get(cls, key: str) -> Any:
+    def get(cls, key: str, *, session=None) -> Any:
         spec = SETTINGS_BY_KEY.get(key)
         if spec is None:
             raise KeyError(f"Unknown setting key: {key}")
-        values = cls._load_all_typed()
+        values = cls._load_all_typed(session=session)
         return values.get(key, spec.default)
 
     @classmethod
-    def get_int(cls, key: str) -> int:
-        return int(cls.get(key))
+    def get_int(cls, key: str, *, session=None) -> int:
+        return int(cls.get(key, session=session))
 
     @classmethod
-    def get_bool(cls, key: str) -> bool:
-        return bool(cls.get(key))
+    def get_bool(cls, key: str, *, session=None) -> bool:
+        return bool(cls.get(key, session=session))
 
     @classmethod
-    def get_str(cls, key: str) -> str:
-        val = cls.get(key)
+    def get_str(cls, key: str, *, session=None) -> str:
+        val = cls.get(key, session=session)
         return "" if val is None else str(val)
 
     @classmethod

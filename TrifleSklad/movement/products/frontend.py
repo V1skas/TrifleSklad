@@ -22,26 +22,58 @@ _TH_TIGHT = {**NESTED_DETAIL_TH, "width": "1%", "white_space": "nowrap"}
 def dialog():
     return rx.dialog.root(
         rx.dialog.content(
-            controls.dialog_heading("Вибір ТМЦ"),
+            rx.hstack(
+                rx.dialog.title(
+                    "Вибір ТМЦ",
+                    size="5",
+                    color=rx.color("accent", 9),
+                    margin_bottom="0",
+                ),
+                rx.icon_button(
+                    rx.icon("x", size=16),
+                    variant="ghost",
+                    color_scheme="gray",
+                    size="1",
+                    type="button",
+                    on_click=ProductsMovementListState.close_dialog,
+                    aria_label="Закрити",
+                    flex_shrink="0",
+                ),
+                align="center",
+                justify="between",
+                width="100%",
+                padding_bottom="0.4em",
+                margin_bottom="0.6em",
+                flex_shrink="0",
+                style={"border_bottom": f"1px solid {rx.color('accent', 6)}"},
+            ),
             products_selector(
                 controls.dialog_footer(
-                    controls.dialog_confirm_button("Обрати", on_click=ProductsMovementListState.on_save_selected),
+                    controls.dialog_cancel_button(
+                        "Скасувати",
+                        on_click=ProductsMovementListState.close_dialog,
+                    ),
+                    controls.dialog_confirm_button(
+                        "Обрати",
+                        on_click=ProductsMovementListState.on_save_selected,
+                    ),
                 ),
                 width="100%",
-                height="100%"
+                flex="1",
+                min_height="0",
             ),
-
             width="min(56em, 95vw)",
             height="min(40em, 90vh)",
             max_width="56em",
+            class_name="trifle-solid-dialog",
+            background_color="var(--color-panel-solid, #ffffff)",
             # Прокрутка лише всередині списку ТМЦ, а не всього діалогу.
             overflow="hidden",
             display="flex",
             flex_direction="column",
         ),
-
         open=ProductsMovementListState.dialog_open,
-        on_open_change=ProductsMovementListState.close_dialog,
+        on_open_change=ProductsMovementListState.set_dialog_open,
     )
 
 def serial_cell_text(item: Tuple[int, Product]):

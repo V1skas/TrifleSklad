@@ -324,8 +324,11 @@ class _BaseReceiptService:
                 session, actor_login, mpc.id_movement, cls.AUDIT_UPDATED(lines=[removed_line])
             )
 
-        for item in products_in_line:
-            session.delete(item)
+        # Очищуємо M2M-зв'язок через relationship, щоб SQLAlchemy не робив
+        # подвійний DELETE з movements_products (SAWarning).
+        mpc.products = []
+        session.add(mpc)
+        session.flush()
         for item in products:
             session.delete(item)
         session.delete(mpc)

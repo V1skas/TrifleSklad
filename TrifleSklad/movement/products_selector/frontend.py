@@ -329,16 +329,6 @@ def selector(*child, **prop) -> rx.Component:
     prop.setdefault("min_height", "0")
     prop.setdefault("overflow", "hidden")
     return rx.vstack(
-        rx.heading(
-            "Вибір ТМЦ:",
-            size="7",
-            color=rx.color("accent", 2),
-            background_color=rx.color("accent", 9),
-            border_radius="0.5em",
-            width="100%",
-            padding="0.5em",
-            flex_shrink="0",
-        ),
         rx.hstack(
             # Ліворуч — параметри фільтрації.
             rx.card(

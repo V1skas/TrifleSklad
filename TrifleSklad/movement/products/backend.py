@@ -325,6 +325,10 @@ class ProductsMovementListState(rx.State):
         self.dialog_open = False
 
     @rx.event
+    def set_dialog_open(self, is_open: bool):
+        self.dialog_open = is_open
+
+    @rx.event
     def on_save_selected(self):
         selected = self._products_selector_state.get_selected_items_only()
         # Намір авто-розділення решти (набір подільного ТМЦ за мірою): id → обсяг.
