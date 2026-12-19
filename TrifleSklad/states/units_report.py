@@ -4,7 +4,6 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import MovementDAO
 from TrifleSklad.declared import (
     format_amount,
     measure_unit,
@@ -13,6 +12,7 @@ from TrifleSklad.declared import (
 )
 from TrifleSklad.models import Product
 from TrifleSklad.movement.list_mixin import ALL, SCROLL_TOP_SCRIPT
+from TrifleSklad.services.movement import MovementService
 from TrifleSklad.services.product import ProductService
 from TrifleSklad.services.reports.units import UnitsReportService
 from TrifleSklad.services.setting import SettingsService
@@ -195,7 +195,7 @@ class ViewUnitsReportState(AppState):
             return
         self.acquisition_cost = ProductService().get_acquisition_cost(id)
         rows: List[Tuple[str, str, str, str, str, str, str]] = []
-        for m in MovementDAO.get_history_by_product_id(id):
+        for m in MovementService().get_history_by_product_id(id):
             type_title = movements_type_list.get(m.type, "—")
             status_title = (
                 movements_status_list[m.status]

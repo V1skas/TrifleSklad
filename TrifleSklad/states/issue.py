@@ -4,10 +4,6 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import (
-    IssueDAO,
-    MovementDAO,
-)
 from TrifleSklad.declared import (
     MovementsStatus,
     MovementsType,
@@ -28,9 +24,10 @@ from TrifleSklad.movement.inline_creators import LookupCreatorsMixin
 from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
+from TrifleSklad.services.issue import IssueService
+from TrifleSklad.services.movement import MovementService
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
 from TrifleSklad.services.owner import OwnerService
-from TrifleSklad.services.product import ProductService
 from TrifleSklad.services.request import RequestService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.services.worker import WorkerService
@@ -98,7 +95,7 @@ class ListIssueState(MovementListFilterMixin, LookupMixin, AppState):
             return self._apply_filters()
 
     def _reload(self):
-        self._all_pages, self.items = IssueDAO.get_paginated(
+        self._all_pages, self.items = IssueService().get_paginated(
             self._current_page,
             self._limit,
             self._date_from_eff(),
@@ -196,7 +193,7 @@ class ViewIssueState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
         if not id or not str(id).strip().isdigit():
             return
         self.in_process = True
-        item = IssueDAO.get_by_id_with_movement_product_storage_owner_recipient(int(id))
+        item = IssueService().get_by_id_with_movement_product_storage_owner_recipient(int(id))
         if item is None:
             self.in_process = False
             yield rx.redirect(routes.MOVEMENT_ISSUES)
@@ -249,21 +246,24 @@ class ViewIssueState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
 
         list_id_products: List[int] = [p.id for p in self._products_selector_state.items]
 
-        related_movements = MovementDAO.get_with_products_from_id(list_id_products, self.item.id)
+        related_movements = MovementService().get_with_products_from_id(list_id_products, self.item.id)
         if related_movements:
             self.cancel_conflict_movements = related_movements
             self.is_cancel_conflict_dialog_open = True
             yield rx.toast.error("Скасування неможливе: товар бере участь у пізніших рухах!")
             return
 
-        flag, text = MovementDAO.cancel_movement(self.item.id, self.user.login, reason=self.cancel_reason)
-        if not flag:
-            yield rx.toast.error(text)
+        try:
+            MovementService().cancel_movement(
+                self.item.id,
+                self.user.login,
+                reason=self.cancel_reason,
+                revert_stock=True,
+                revert_request=True,
+            )
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
             return
-
-        ProductService().undelete_list(list_id_products)
-        MovementDAO.restore_products_to_previous_location(list_id_products, self.item.id)
-        RequestService().revert_completion_by_movement(self.item.id, self.user.login)
         yield rx.toast.success("Видачу скасовано!")
         yield ListIssueState.on_load()
         yield rx.redirect(f"{routes.MOVEMENT_ISSUES_VIEW_ID}{self.item.id}")
@@ -693,31 +693,26 @@ class AddIssueState(LookupCreatorsMixin, LookupMixin, AppState):
 
         self.item.movement.products_catalog = movement_products_catalog
 
-        list_id_products: List[int] = [p.id for p in products_list]
-        flag, text, id = IssueDAO.add_one(self.item, self.user.login)
-        if flag:
-            serials = {
-                p.id: p.serial_number
-                for p in products_list
-                if p.product_catalog is not None and p.product_catalog.uniq
-            }
-            ProductService().update_serial_numbers(serials)
-            ProductService().apply_issue_relocation(
-                products_list,
-                int(self.item.movement.id_destination_owner),
-                int(self.item.movement.id_destination_storage),
+        serials = {
+            p.id: p.serial_number
+            for p in products_list
+            if p.product_catalog is not None and p.product_catalog.uniq
+        }
+        req_id = int(self.selected_request_id) if self.selected_request_id != "" else None
+        try:
+            created = IssueService().add_one(
+                self.item, self.user.login, serials=serials, request_id=req_id
             )
-            if self.selected_request_id != "":
-                RequestService().mark_completed(int(self.selected_request_id), id, self.user.login)
-            if keep:
-                await self._reset_for_continue()
-                yield rx.toast.success(text)
-                return
-            yield rx.toast.success(text)
-            yield ListIssueState.on_load()
-            yield rx.redirect(f"{routes.MOVEMENT_ISSUES_VIEW_ID}{id}", replace=True)
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
             return
-        yield rx.toast.error(text)
+        if keep:
+            await self._reset_for_continue()
+            yield rx.toast.success("Видачу проведено!")
+            return
+        yield rx.toast.success("Видачу проведено!")
+        yield ListIssueState.on_load()
+        yield rx.redirect(f"{routes.MOVEMENT_ISSUES_VIEW_ID}{created.id}", replace=True)
 
 
 class EditIssueState(FullEditMixin, LookupMixin, AppState):
@@ -749,7 +744,7 @@ class EditIssueState(FullEditMixin, LookupMixin, AppState):
         self.is_open_product_dialog = False
         self._load_owners()
 
-        self.item = IssueDAO.get_by_id_with_all_relationship(int(id))
+        self.item = IssueService().get_by_id_with_all_relationship(int(id))
         if self.item is None:
             self.in_process = False
             yield rx.redirect(routes.MOVEMENT_ISSUES)
@@ -970,10 +965,11 @@ class EditIssueState(FullEditMixin, LookupMixin, AppState):
             yield rx.redirect(f"{routes.MOVEMENT_ISSUES_VIEW_ID}{self.item.id}", replace=True)
             return
 
-        flag, text, id = IssueDAO.edit_one(self.item, self.user.login)
-        if flag:
-            yield rx.toast.success(text)
-            yield ListIssueState.on_load()
-            yield rx.redirect(f"{routes.MOVEMENT_ISSUES_VIEW_ID}{id}", replace=True)
+        try:
+            updated = IssueService().edit_one(self.item, self.user.login)
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
             return
-        yield rx.toast.error(text)
+        yield rx.toast.success("Видачу змінено!")
+        yield ListIssueState.on_load()
+        yield rx.redirect(f"{routes.MOVEMENT_ISSUES_VIEW_ID}{updated.id}", replace=True)

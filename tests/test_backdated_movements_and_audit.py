@@ -9,7 +9,8 @@ from TrifleSklad.audit.base import FieldChange
 from TrifleSklad.dao.product_catalog import ProductCatalogDao
 from TrifleSklad.dao.storage import StorageDao
 from TrifleSklad.dao.supplier import SupplierDao
-from TrifleSklad.dao_legacy import AdmissionDAO, MovementDAO
+from TrifleSklad.services.movement import MovementService
+from TrifleSklad.services.receipt import AdmissionService
 from TrifleSklad.declared import MovementsStatus, MovementsType, StorageType
 from TrifleSklad.movement.list_mixin import MovementListFilterMixin
 from TrifleSklad.services.audit import AuditService
@@ -153,17 +154,17 @@ def test_backdated_movements_do_not_shadow_newer_dates(rx_session, session, cata
     ]
 
     # Перевірка 7: історія однієї одиниці (u_shared: 2018-05-10 -> 2018-05-12 -> 2026-11-20)
-    history = MovementDAO.get_history_by_product_id(u_shared.id)
+    history = MovementService().get_history_by_product_id(u_shared.id)
     assert [m.id for m in history] == [adm_2018.id, ci_2018.id, ci_2026.id]
 
     # Перевірка 8: дефолтне сортування журналів (date DESC, id DESC) ставить 2026 першим
     assert MovementListFilterMixin.DEFAULT_SORT_SPECS == [("date", "desc")]
-    _, admissions = AdmissionDAO.get_paginated(
+    _, admissions = AdmissionService().get_paginated(
         page=1, limit=20, sort_specs=MovementListFilterMixin.DEFAULT_SORT_SPECS
     )
     assert [a.id for a in admissions] == [adm_2026.id, adm_2018.id]
 
-    _, client_issues = MovementDAO.get_by_type_paginated(
+    _, client_issues = MovementService().get_by_type_paginated(
         MovementsType.CLIENT_ISSUE,
         page=1,
         limit=20,

@@ -125,7 +125,7 @@ def test_get_movements_by_catalog_and_csv(session: Session, rx_session, catalog,
     session.add(issue_extra)
     session.commit()
 
-    # Перевірка MovementDAO.get_movements_by_catalog
+    # Перевірка CatalogMovementsReportService.get_movements_by_catalog
     total_pages, lines = CatalogMovementsReportService().get_movements_by_catalog(cable.id, limit=None)
     assert len(lines) == 2
 

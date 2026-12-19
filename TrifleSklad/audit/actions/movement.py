@@ -136,9 +136,9 @@ SaleReturnCreated, SaleReturnUpdated, SaleReturnDeleted = _movement_action_group
 )
 
 # Повна мапа типу руху -> (Created, Updated, Deleted). Потрібна для
-# MovementDAO.cancel_movement (скасування — спільна дія для УСІХ 8 типів, не
-# лише write_off/movements/returns, що йдуть через MovementDAO.add_one/edit_one
-# без власної дочірньої таблиці) і для MovementDAO.add_one/edit_one самих.
+# MovementService.cancel_movement (скасування — спільна дія для УСІХ 9 типів, не
+# лише write_off/movements/returns, що йдуть через MovementService.add_one/edit_one
+# без власної дочірньої таблиці) і для MovementService.add_one/edit_one самих.
 _MOVEMENT_TYPE_ACTIONS = {
     MovementsType.ADMISSION: (AdmissionCreated, AdmissionUpdated, AdmissionDeleted),
     MovementsType.POSTING: (PostingCreated, PostingUpdated, PostingDeleted),
@@ -156,6 +156,6 @@ def movement_actions_for(movement_type: int):
     """(Created, Updated, Deleted) для довільного типу руху (MovementsType).
     Для типів із власною дочірньою таблицею (admission/issue/...) поля, яких
     немає на базовому Movement, просто не потраплять у diff (getattr -> None
-    з обох боків) — придатно й для MovementDAO.cancel_movement, який працює
+    з обох боків) — придатно й для MovementService.cancel_movement, який працює
     лише з полями самого Movement незалежно від типу."""
     return _MOVEMENT_TYPE_ACTIONS[movement_type]

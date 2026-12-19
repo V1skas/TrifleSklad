@@ -37,10 +37,9 @@ from TrifleSklad.services.errors import ServiceError
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.utils.clock import now_local
 
-# УВАГА: у транзакційному шляху цього модуля заборонені мутуючі виклики з
-# `dao_legacy` — кожен із них відкриває власну сесію й комітить усередині, що
-# зруйнувало б атомарність перепроводки (revert -> зміни -> apply). Працюємо
-# лише через `dao/*` із сесією аргументом.
+# УВАГА: у транзакційному шляху цього модуля працюємо лише через `dao/*` із
+# сесією аргументом без внутрішніх commit, щоб зберігати атомарність
+# перепроводки (revert -> зміни -> apply).
 
 # Право «повне редагування» на кожен тип руху.
 FULL_EDIT_ACTION: Dict[int, Action] = {

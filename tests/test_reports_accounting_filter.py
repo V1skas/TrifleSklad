@@ -27,7 +27,7 @@ def test_stock_report_accounting_filter(session: Session, rx_session, catalog, p
     session.add(u2)
     session.commit()
 
-    # Проверка ProductDAO.get_stock_grouped
+    # Проверка StockReportService.get_stock_grouped
     grouped_all = StockReportService().get_stock_grouped(catalog_id=device.id, accounting="all")
     assert len(grouped_all) == 1
     assert grouped_all[0][4] == 2  # 2 единицы
@@ -40,7 +40,7 @@ def test_stock_report_accounting_filter(session: Session, rx_session, catalog, p
     assert len(grouped_exc) == 1
     assert grouped_exc[0][4] == 1  # 1 единица
 
-    # Проверка ProductDAO.get_stock_units
+    # Проверка StockReportService.get_stock_units
     units_all = StockReportService().get_stock_units(catalog_id=device.id, accounting="all")
     assert len(units_all) == 2
 

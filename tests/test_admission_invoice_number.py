@@ -10,7 +10,10 @@ from datetime import datetime
 from sqlmodel import select
 
 from TrifleSklad import models
-from TrifleSklad.dao_legacy import AdmissionDAO
+import pytest
+
+from TrifleSklad.services.errors import ServiceError
+from TrifleSklad.services.receipt import AdmissionService
 from TrifleSklad.declared import MovementsStatus, MovementsType
 
 
@@ -50,48 +53,42 @@ def _make_admission(session, places, invoice_number=None) -> models.Admission:
 
 def test_invoice_number_optional_and_normalized(rx_session, session, places):
     adm1 = _make_admission(session, places, invoice_number=None)
-    ok1, _, id1 = AdmissionDAO.add_one(adm1, "admin")
-    assert ok1
+    id1 = AdmissionService().add_one(adm1, "admin").id
 
     adm2 = _make_admission(session, places, invoice_number="")
-    ok2, _, id2 = AdmissionDAO.add_one(adm2, "admin")
-    assert ok2
+    id2 = AdmissionService().add_one(adm2, "admin").id
 
     adm3 = _make_admission(session, places, invoice_number="   ")
-    ok3, _, id3 = AdmissionDAO.add_one(adm3, "admin")
-    assert ok3
+    id3 = AdmissionService().add_one(adm3, "admin").id
 
     for adm_id in (id1, id2, id3):
         saved = session.get(models.Admission, adm_id)
         assert saved is not None
         assert saved.invoice_number is None
 
-    assert AdmissionDAO.is_invoice_number_exists(None) is False
-    assert AdmissionDAO.is_invoice_number_exists("") is False
-    assert AdmissionDAO.is_invoice_number_exists("   ") is False
+    assert AdmissionService().is_invoice_number_exists(None) is False
+    assert AdmissionService().is_invoice_number_exists("") is False
+    assert AdmissionService().is_invoice_number_exists("   ") is False
 
 
 def test_invoice_number_uniqueness_on_create(rx_session, session, places):
     adm1 = _make_admission(session, places, invoice_number="  INV-100  ")
-    ok1, _, id1 = AdmissionDAO.add_one(adm1, "admin")
-    assert ok1
+    id1 = AdmissionService().add_one(adm1, "admin").id
     saved1 = session.get(models.Admission, id1)
     assert saved1.invoice_number == "INV-100"
 
-    assert AdmissionDAO.is_invoice_number_exists("INV-100") is True
-    assert AdmissionDAO.is_invoice_number_exists(" INV-100 ") is True
-    assert AdmissionDAO.is_invoice_number_exists("INV-100", exclude_id=id1) is False
+    assert AdmissionService().is_invoice_number_exists("INV-100") is True
+    assert AdmissionService().is_invoice_number_exists(" INV-100 ") is True
+    assert AdmissionService().is_invoice_number_exists("INV-100", exclude_id=id1) is False
 
     # Дублікат (точний і з пробілами) відхиляється на рівні DAO
     dup_exact = _make_admission(session, places, invoice_number="INV-100")
-    ok_dup1, msg1, _ = AdmissionDAO.add_one(dup_exact, "admin")
-    assert ok_dup1 is False
-    assert "вже існує" in msg1
+    with pytest.raises(ServiceError, match="вже існує"):
+        AdmissionService().add_one(dup_exact, "admin")
 
     dup_spaces = _make_admission(session, places, invoice_number="  INV-100 ")
-    ok_dup2, msg2, _ = AdmissionDAO.add_one(dup_spaces, "admin")
-    assert ok_dup2 is False
-    assert "вже існує" in msg2
+    with pytest.raises(ServiceError, match="вже існує"):
+        AdmissionService().add_one(dup_spaces, "admin")
 
 
 def test_invoice_number_uniqueness_with_legacy_untrimmed_db_row(rx_session, session, places):
@@ -120,39 +117,33 @@ def test_invoice_number_uniqueness_with_legacy_untrimmed_db_row(rx_session, sess
     session.add(legacy)
     session.commit()
 
-    assert AdmissionDAO.is_invoice_number_exists("LEGACY-1") is True
+    assert AdmissionService().is_invoice_number_exists("LEGACY-1") is True
     dup = _make_admission(session, places, invoice_number="LEGACY-1")
-    ok, msg, _ = AdmissionDAO.add_one(dup, "admin")
-    assert ok is False
-    assert "вже існує" in msg
+    with pytest.raises(ServiceError, match="вже існує"):
+        AdmissionService().add_one(dup, "admin")
 
 
 def test_invoice_number_uniqueness_on_edit(rx_session, session, places):
     adm1 = _make_admission(session, places, invoice_number="INV-1")
-    ok1, _, id1 = AdmissionDAO.add_one(adm1, "admin")
-    assert ok1
+    id1 = AdmissionService().add_one(adm1, "admin").id
 
     adm2 = _make_admission(session, places, invoice_number="INV-2")
-    ok2, _, id2 = AdmissionDAO.add_one(adm2, "admin")
-    assert ok2
+    id2 = AdmissionService().add_one(adm2, "admin").id
 
     # Редагування свого запису зі збереженням свого ж номера дозволене
-    loaded2 = AdmissionDAO.get_by_id_with_supplier_movement_product_storage_owner(id2)
+    loaded2 = AdmissionService().get_by_id_with_supplier_movement_product_storage_owner(id2)
     loaded2.invoice_number = " INV-2 "
-    ok_self, _, _ = AdmissionDAO.edit_one(loaded2, "admin")
-    assert ok_self is True
+    AdmissionService().edit_one(loaded2, "admin")
 
     # Спроба поставити номер іншого постачання — відхиляється
-    loaded2 = AdmissionDAO.get_by_id_with_supplier_movement_product_storage_owner(id2)
+    loaded2 = AdmissionService().get_by_id_with_supplier_movement_product_storage_owner(id2)
     loaded2.invoice_number = "INV-1"
-    ok_conflict, msg, _ = AdmissionDAO.edit_one(loaded2, "admin")
-    assert ok_conflict is False
-    assert "вже існує" in msg
+    with pytest.raises(ServiceError, match="вже існує"):
+        AdmissionService().edit_one(loaded2, "admin")
 
     # Очищення номера накладної дозволене і зберігається як None
-    loaded2 = AdmissionDAO.get_by_id_with_supplier_movement_product_storage_owner(id2)
+    loaded2 = AdmissionService().get_by_id_with_supplier_movement_product_storage_owner(id2)
     loaded2.invoice_number = "   "
-    ok_clear, _, _ = AdmissionDAO.edit_one(loaded2, "admin")
-    assert ok_clear is True
+    AdmissionService().edit_one(loaded2, "admin")
     session.expire_all()
     assert session.get(models.Admission, id2).invoice_number is None

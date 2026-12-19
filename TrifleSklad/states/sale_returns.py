@@ -4,11 +4,6 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import (
-    MovementDAO,
-    SaleDAO,
-    SaleReturnDAO,
-)
 from TrifleSklad.declared import (
     MovementsStatus,
     MovementsType,
@@ -17,11 +12,14 @@ from TrifleSklad.declared import (
     movements_status_list,
     movements_type_list,
 )
-from TrifleSklad.models import Movement, Product, SaleReturn
+from TrifleSklad.models import Product, SaleReturn
 from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.services.errors import ServiceError
+from TrifleSklad.services.movement import MovementService
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
 from TrifleSklad.services.product import ProductService
+from TrifleSklad.services.sale import SaleService
+from TrifleSklad.services.sale_return import SaleReturnService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.audit_mixin import AuditHistoryMixin
@@ -53,7 +51,7 @@ class ListSaleReturnsState(MovementListFilterMixin, LookupMixin, AppState):
             return self._apply_filters()
 
     def _reload(self):
-        self._all_pages, self.items = SaleReturnDAO.get_paginated(
+        self._all_pages, self.items = SaleReturnService().get_paginated(
             self._current_page,
             self._limit,
             self._date_from_eff(),
@@ -192,7 +190,7 @@ class ViewSaleReturnsState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
         if not id or not str(id).strip().isdigit():
             return
         self.in_process = True
-        self.item = SaleReturnDAO.get_by_id_with_all_relationship(int(id))
+        self.item = SaleReturnService().get_by_id_with_all_relationship(int(id))
         if self.item is None:
             self.in_process = False
             yield rx.redirect(routes.MOVEMENT_SALE_RETURNS)
@@ -232,19 +230,18 @@ class ViewSaleReturnsState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
             for product in pc.products:
                 list_id_products.append(product.id)
 
-        related_movements = MovementDAO.get_with_products_from_id(list_id_products, self.item.id)
+        related_movements = MovementService().get_with_products_from_id(list_id_products, self.item.id)
         if related_movements:
             self.cancel_conflict_movements = related_movements
             self.is_cancel_conflict_dialog_open = True
             yield rx.toast.error("Скасування неможливе: товар бере участь у пізніших рухах!")
             return
 
-        flag, text = MovementDAO.cancel_movement(self.item.id, self.user.login, reason=self.cancel_reason)
-        if not flag:
-            yield rx.toast.error(text)
+        try:
+            MovementService().cancel_movement(self.item.id, self.user.login, reason=self.cancel_reason)
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
             return
-
-        ProductService().delete_list(list_id_products)
         yield rx.toast.success("Повернення продажу скасовано!")
         yield ListSaleReturnsState.on_load()
         yield rx.redirect(f"{routes.MOVEMENT_SALE_RETURNS_VIEW_ID}{self.item.id}")
@@ -282,7 +279,7 @@ class AddSaleReturnsState(LookupMixin, AppState):
         )
 
     def _load_units(self, sale_id: int):
-        self.units = SaleReturnDAO.get_sale_units(sale_id)
+        self.units = SaleReturnService().get_sale_units(sale_id)
         self.selected_units = {p.id: True for p in self.units}
         self.compensations = {p.id: "" for p in self.units}
         self.expanded_catalogs = {
@@ -402,7 +399,7 @@ class AddSaleReturnsState(LookupMixin, AppState):
         return round(total, 2)
 
     def _bind_sale(self, sale_id: int):
-        sale = SaleDAO.get_by_id_with_all_relationship(sale_id)
+        sale = SaleService().get_by_id_with_all_relationship(sale_id)
         if sale is None:
             return
         self.selected_sale_id = str(sale_id)
@@ -454,7 +451,7 @@ class AddSaleReturnsState(LookupMixin, AppState):
             self.expanded_catalogs = {}
             self.excluded = {}
             return
-        sale = SaleDAO.get_by_id_with_all_relationship(int(value))
+        sale = SaleService().get_by_id_with_all_relationship(int(value))
         if sale is None:
             self.selected_sale_id = ""
             yield rx.toast.error("Продаж не знайдено!")
@@ -546,16 +543,17 @@ class AddSaleReturnsState(LookupMixin, AppState):
             "id_user": self.user.login,
         }
 
-        flag, text, id = SaleReturnDAO.add_one(form_data, self.user.login)
-        if flag:
-            ProductService().set_excluded_flags(
-                {uid: self.excluded.get(uid, False) for uid in selected_ids}
+        excluded_map = {uid: self.excluded.get(uid, False) for uid in selected_ids}
+        try:
+            created = SaleReturnService().add_one(
+                form_data, self.user.login, excluded_flags=excluded_map
             )
-            yield rx.toast.success("Повернення продажу проведено!")
-            yield ListSaleReturnsState.on_load()
-            yield rx.redirect(f"{routes.MOVEMENT_SALE_RETURNS_VIEW_ID}{id}", replace=True)
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
             return
-        yield rx.toast.error(text)
+        yield rx.toast.success("Повернення продажу проведено!")
+        yield ListSaleReturnsState.on_load()
+        yield rx.redirect(f"{routes.MOVEMENT_SALE_RETURNS_VIEW_ID}{created.id}", replace=True)
 
 
 class EditSaleReturnsState(FullEditMixin, LookupMixin, AppState):
@@ -578,7 +576,7 @@ class EditSaleReturnsState(FullEditMixin, LookupMixin, AppState):
     excluded: Dict[int, bool] = {}
 
     def _load_units(self, sale_id: int, movement_id: int, selected_ids: Optional[List[int]] = None):
-        self.units = SaleReturnDAO.get_sale_units_for_edit(sale_id, movement_id)
+        self.units = SaleReturnService().get_sale_units_for_edit(sale_id, movement_id)
         chosen = set(selected_ids) if selected_ids is not None else {p.id for p in self.units}
         self.selected_units = {p.id: p.id in chosen for p in self.units}
         self.compensations = {p.id: self.compensations.get(p.id, "") for p in self.units}
@@ -691,7 +689,7 @@ class EditSaleReturnsState(FullEditMixin, LookupMixin, AppState):
     def on_change_sale(self, value: str):
         if not self.can_edit_full or value == "":
             return
-        sale = SaleDAO.get_by_id_with_all_relationship(int(value))
+        sale = SaleService().get_by_id_with_all_relationship(int(value))
         if sale is None:
             yield rx.toast.error("Продаж не знайдено!")
             return
@@ -734,7 +732,7 @@ class EditSaleReturnsState(FullEditMixin, LookupMixin, AppState):
             yield guard
             return
         self.in_process = True
-        self.item = SaleReturnDAO.get_by_id_with_all_relationship(int(id))
+        self.item = SaleReturnService().get_by_id_with_all_relationship(int(id))
         if self.item is None:
             self.in_process = False
             yield rx.redirect(routes.MOVEMENT_SALE_RETURNS)
@@ -823,7 +821,7 @@ class EditSaleReturnsState(FullEditMixin, LookupMixin, AppState):
                     return
                 compensations[catalog_id] = round(compensations.get(catalog_id, 0.0) + value, 2)
 
-            sale = SaleDAO.get_by_id_with_all_relationship(int(self.selected_sale_id))
+            sale = SaleService().get_by_id_with_all_relationship(int(self.selected_sale_id))
             if sale is None:
                 yield rx.toast.error("Продаж не знайдено!")
                 return
@@ -864,10 +862,11 @@ class EditSaleReturnsState(FullEditMixin, LookupMixin, AppState):
             "status": status_index,
             "comment": self.item.movement.comment,
         }
-        flag, text, id = SaleReturnDAO.edit_one(form_data, self.user.login)
-        if flag:
-            yield rx.toast.success("Повернення продажу змінено!")
-            yield ListSaleReturnsState.on_load()
-            yield rx.redirect(f"{routes.MOVEMENT_SALE_RETURNS_VIEW_ID}{id}", replace=True)
+        try:
+            updated = SaleReturnService().edit_one(form_data, self.user.login)
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
             return
-        yield rx.toast.error(text)
+        yield rx.toast.success("Повернення продажу змінено!")
+        yield ListSaleReturnsState.on_load()
+        yield rx.redirect(f"{routes.MOVEMENT_SALE_RETURNS_VIEW_ID}{updated.id}", replace=True)

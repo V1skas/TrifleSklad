@@ -3,9 +3,9 @@ from typing import ClassVar, List, Tuple
 import reflex as rx
 
 from TrifleSklad import routes
-from TrifleSklad.dao_legacy import MovementDAO
 from TrifleSklad.declared import MovementsStatus, movements_status_list, movements_type_list
 from TrifleSklad.models import Movement
+from TrifleSklad.services.movement import MovementService
 
 
 class CancelWithReasonMixin(rx.State, mixin=True):
@@ -62,7 +62,7 @@ class CancelWithReasonMixin(rx.State, mixin=True):
                 mid for mid in self._conflict_dialog_return_ids if mid != movement_id
             ]
             if not is_canceled and product_ids:
-                related = MovementDAO.get_with_products_from_id(product_ids, movement_id)
+                related = MovementService().get_with_products_from_id(product_ids, movement_id)
                 if related:
                     self.cancel_conflict_movements = related
                     self.is_cancel_conflict_dialog_open = True

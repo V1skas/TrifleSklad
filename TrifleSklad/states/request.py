@@ -4,10 +4,6 @@ import reflex as rx
 
 import TrifleSklad.routes as routes
 from TrifleSklad.actions import Action as ActionEnum
-from TrifleSklad.dao_legacy import (
-    IssueDAO,
-    SaleDAO,
-)
 from TrifleSklad.declared import (
     MovementsStatus,
     MovementsType,
@@ -30,11 +26,13 @@ from TrifleSklad.models import (
 )
 from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
+from TrifleSklad.services.issue import IssueService
 from TrifleSklad.services.owner import OwnerService
 from TrifleSklad.services.product import ProductService
 from TrifleSklad.services.product_catalog import ProductCatalogService
 from TrifleSklad.services.product_category import ProductCategoryService
 from TrifleSklad.services.request import RequestService
+from TrifleSklad.services.sale import SaleService
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.app import AppState
@@ -1441,7 +1439,6 @@ class ProcessRequestsState(LookupMixin, AppState):
         # наявне). Перелік «Потрібно за заявкою» показано для довідки.
 
         login = self.user.login
-        list_id_products = [p.id for p in products_list]
 
         if self.is_issue:
             movement_products_catalog = self._group_products(products_list)
@@ -1461,17 +1458,14 @@ class ProcessRequestsState(LookupMixin, AppState):
                     products_catalog=movement_products_catalog,
                 ),
             )
-            flag, text, movement_id = IssueDAO.add_one(issue, login)
-            if not flag:
-                yield rx.toast.error(text)
-                return
             serials = {p.id: p.serial_number for p in products_list}
-            ProductService().update_serial_numbers(serials)
-            # Видача: витратний (неунікальний) ТМЦ списується на місці (спожитий),
-            # унікальний (серійний) — переміщується на призначення.
-            ProductService().apply_issue_relocation(
-                products_list, int(self.id_incoming_owner), int(self.item.id_destination_storage)
-            )
+            try:
+                IssueService().add_one(
+                    issue, login, serials=serials, request_id=self.item.id
+                )
+            except ServiceError as e:
+                yield rx.toast.error(str(e))
+                return
         else:
             prices = self._products_state.get_prices()
             positions = {p.id_product_catalog for p in products_list}
@@ -1490,15 +1484,15 @@ class ProcessRequestsState(LookupMixin, AppState):
                 "prices": prices,
                 "id_user": login,
             }
-            flag, text, movement_id = SaleDAO.add_one(form_data, login)
-            if not flag:
-                yield rx.toast.error(text)
-                return
             serials = {p.id: p.serial_number for p in products_list}
-            ProductService().update_serial_numbers(serials)
-            ProductService().delete_list(list_id_products)
+            try:
+                SaleService().add_one(
+                    form_data, login, serials=serials, request_id=self.item.id
+                )
+            except ServiceError as e:
+                yield rx.toast.error(str(e))
+                return
 
-        RequestService().mark_completed(self.item.id, movement_id, login)
         yield rx.toast.success("Заявку виконано, рух сформовано!")
         yield rx.redirect(routes.CATALOG_REQUESTS_VIEW_ID + str(self.item.id), replace=True)
 

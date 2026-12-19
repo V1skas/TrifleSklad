@@ -17,14 +17,9 @@ from TrifleSklad import models
 from TrifleSklad.audit import record_action
 from TrifleSklad.audit.actions.storage import StorageCreated
 from TrifleSklad.dao.product_catalog import ProductCatalogDao
-from TrifleSklad.dao_legacy import (
-    AdmissionDAO,
-    ClientIssueDAO,
-    IssueDAO,
-    MovementDAO,
-    SaleDAO,
-    SaleReturnDAO,
-)
+from TrifleSklad.services.client_issue import ClientIssueService
+from TrifleSklad.services.movement import MovementService
+from TrifleSklad.services.receipt import AdmissionService
 from TrifleSklad.declared import MovementsStatus, MovementsType
 from TrifleSklad.models import _register_sqlite_unicode_functions
 from TrifleSklad.services.audit import AuditService
@@ -71,7 +66,7 @@ def test_case_insensitive_catalog_and_contract_search(rx_session, session, place
     assert len(res3_lower) == 1 and res3_lower[0].id == cat3.id
     assert len(res3_upper) == 1 and res3_upper[0].id == cat3.id
 
-    # Перевірка пошуку за номером договору в ClientIssueDAO
+    # Перевірка пошуку за номером договору в ClientIssueService
     warehouse, _, _, owner, _ = places
     worker = models.Worker(id=101, fio="Петренко Петро", phone_number="123", email="p@p.com", position="Монтажник", is_default=False)
     session.add(worker)
@@ -88,10 +83,10 @@ def test_case_insensitive_catalog_and_contract_search(rx_session, session, place
     session.add_all([ci1, ci2])
     session.commit()
 
-    _, ci_res_lower = ClientIssueDAO.get_paginated(contract_number="договір-ua-001")
+    _, ci_res_lower = ClientIssueService().get_paginated(contract_number="договір-ua-001")
     assert len(ci_res_lower) == 1 and ci_res_lower[0].id == ci1.id
 
-    _, ci_res_upper = ClientIssueDAO.get_paginated(contract_number="ДОГОВІР-UA-002")
+    _, ci_res_upper = ClientIssueService().get_paginated(contract_number="ДОГОВІР-UA-002")
     assert len(ci_res_upper) == 1 and ci_res_upper[0].id == ci2.id
 
 
@@ -113,17 +108,17 @@ def test_database_sorting_movements(rx_session, session, catalog, places):
     session.commit()
 
     # Сортування за id ASC / DESC
-    _, items_asc = MovementDAO.get_by_type_paginated(MovementsType.WRITE_OFF, sort_by="id", sort_dir="asc")
+    _, items_asc = MovementService().get_by_type_paginated(MovementsType.WRITE_OFF, sort_by="id", sort_dir="asc")
     assert [m.id for m in items_asc] == [m1.id, m2.id, m3.id]
 
-    _, items_desc = MovementDAO.get_by_type_paginated(MovementsType.WRITE_OFF, sort_by="id", sort_dir="desc")
+    _, items_desc = MovementService().get_by_type_paginated(MovementsType.WRITE_OFF, sort_by="id", sort_dir="desc")
     assert [m.id for m in items_desc] == [m3.id, m2.id, m1.id]
 
     # Сортування за датою
-    _, date_asc = MovementDAO.get_by_type_paginated(MovementsType.WRITE_OFF, sort_by="date", sort_dir="asc")
+    _, date_asc = MovementService().get_by_type_paginated(MovementsType.WRITE_OFF, sort_by="date", sort_dir="asc")
     assert [m.id for m in date_asc] == [m1.id, m2.id, m3.id]
 
-    _, date_desc = MovementDAO.get_by_type_paginated(MovementsType.WRITE_OFF, sort_by="date", sort_dir="desc")
+    _, date_desc = MovementService().get_by_type_paginated(MovementsType.WRITE_OFF, sort_by="date", sort_dir="desc")
     assert [m.id for m in date_desc] == [m3.id, m2.id, m1.id]
 
 
@@ -148,10 +143,10 @@ def test_database_sorting_admission(rx_session, session, catalog, places):
     session.add_all([adm1, adm2])
     session.commit()
 
-    _, adm_asc = AdmissionDAO.get_paginated(sort_by="supplier", sort_dir="asc")
+    _, adm_asc = AdmissionService().get_paginated(sort_by="supplier", sort_dir="asc")
     assert [a.supplier.title for a in adm_asc] == ["Альфа-Постач", "Бета-Постач"]
 
-    _, adm_desc = AdmissionDAO.get_paginated(sort_by="supplier", sort_dir="desc")
+    _, adm_desc = AdmissionService().get_paginated(sort_by="supplier", sort_dir="desc")
     assert [a.supplier.title for a in adm_desc] == ["Бета-Постач", "Альфа-Постач"]
 
 
@@ -290,7 +285,7 @@ def test_multi_column_sorting_dao(rx_session, session, catalog, places):
     session.commit()
 
     # Мульти-сорт: спочатку date desc, потім id asc
-    _, items_multi_1 = MovementDAO.get_by_type_paginated(
+    _, items_multi_1 = MovementService().get_by_type_paginated(
         MovementsType.WRITE_OFF,
         sort_specs=[("date", "desc"), ("id", "asc")],
     )
@@ -299,7 +294,7 @@ def test_multi_column_sorting_dao(rx_session, session, catalog, places):
     assert items_multi_1[2].id == m2.id
 
     # Мульти-сорт: спочатку date desc, потім id desc
-    _, items_multi_2 = MovementDAO.get_by_type_paginated(
+    _, items_multi_2 = MovementService().get_by_type_paginated(
         MovementsType.WRITE_OFF,
         sort_specs=[("date", "desc"), ("id", "desc")],
     )

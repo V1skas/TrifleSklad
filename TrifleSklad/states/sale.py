@@ -4,10 +4,6 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import (
-    MovementDAO,
-    SaleDAO,
-)
 from TrifleSklad.declared import (
     MovementsStatus,
     MovementsType,
@@ -19,15 +15,16 @@ from TrifleSklad.declared import (
     movements_type_list,
     sale_line_cost,
 )
-from TrifleSklad.models import Movement, Product, Sale
+from TrifleSklad.models import Product, Sale
 from TrifleSklad.movement.inline_creators import LookupCreatorsMixin
 from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
+from TrifleSklad.services.movement import MovementService
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
 from TrifleSklad.services.owner import OwnerService
-from TrifleSklad.services.product import ProductService
 from TrifleSklad.services.request import RequestService
+from TrifleSklad.services.sale import SaleService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.services.worker import WorkerService
 from TrifleSklad.states.app import AppState
@@ -81,7 +78,7 @@ class ListSaleState(MovementListFilterMixin, LookupMixin, AppState):
             return self._apply_filters()
 
     def _reload(self):
-        self._all_pages, self.items = SaleDAO.get_paginated(
+        self._all_pages, self.items = SaleService().get_paginated(
             self._current_page,
             self._limit,
             self._date_from_eff(),
@@ -255,7 +252,7 @@ class ViewSaleState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
             return
         self.in_process = True
         self.expanded_positions = {}
-        self.item = SaleDAO.get_by_id_with_all_relationship(int(id))
+        self.item = SaleService().get_by_id_with_all_relationship(int(id))
         if self.item is None:
             self.in_process = False
             yield rx.redirect(routes.MOVEMENT_SALES)
@@ -294,20 +291,24 @@ class ViewSaleState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
 
         list_id_products: List[int] = [p.id for p in self._products_movement_list_state.items]
 
-        related_movements = MovementDAO.get_with_products_from_id(list_id_products, self.item.id)
+        related_movements = MovementService().get_with_products_from_id(list_id_products, self.item.id)
         if related_movements:
             self.cancel_conflict_movements = related_movements
             self.is_cancel_conflict_dialog_open = True
             yield rx.toast.error("Скасування неможливе: товар бере участь у пізніших рухах!")
             return
 
-        flag, text = MovementDAO.cancel_movement(self.item.id, self.user.login, reason=self.cancel_reason)
-        if not flag:
-            yield rx.toast.error(text)
+        try:
+            MovementService().cancel_movement(
+                self.item.id,
+                self.user.login,
+                reason=self.cancel_reason,
+                revert_stock=True,
+                revert_request=True,
+            )
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
             return
-
-        ProductService().undelete_list(list_id_products)
-        RequestService().revert_completion_by_movement(self.item.id, self.user.login)
         yield rx.toast.success("Продаж скасовано!")
         yield ListSaleState.on_load()
         yield rx.redirect(f"{routes.MOVEMENT_SALES_VIEW_ID}{self.item.id}")
@@ -643,23 +644,22 @@ class AddSaleState(LookupCreatorsMixin, LookupMixin, AppState):
             "id_user": self.user.login,
         }
 
-        list_id_products: List[int] = [p.id for p in products_list]
-        flag, text, id = SaleDAO.add_one(form_data, self.user.login)
-        if flag:
-            serials = {p.id: p.serial_number for p in products_list}
-            ProductService().update_serial_numbers(serials)
-            ProductService().delete_list(list_id_products)
-            if self.selected_request_id != "":
-                RequestService().mark_completed(int(self.selected_request_id), id, self.user.login)
-            if keep:
-                await self._reset_for_continue()
-                yield rx.toast.success("Продаж проведено!")
-                return
-            yield rx.toast.success("Продаж проведено!")
-            yield ListSaleState.on_load()
-            yield rx.redirect(f"{routes.MOVEMENT_SALES_VIEW_ID}{id}", replace=True)
+        serials = {p.id: p.serial_number for p in products_list}
+        req_id = int(self.selected_request_id) if self.selected_request_id != "" else None
+        try:
+            created = SaleService().add_one(
+                form_data, self.user.login, serials=serials, request_id=req_id
+            )
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
             return
-        yield rx.toast.error(text)
+        if keep:
+            await self._reset_for_continue()
+            yield rx.toast.success("Продаж проведено!")
+            return
+        yield rx.toast.success("Продаж проведено!")
+        yield ListSaleState.on_load()
+        yield rx.redirect(f"{routes.MOVEMENT_SALES_VIEW_ID}{created.id}", replace=True)
 
 
 class EditSaleState(FullEditMixin, LookupMixin, AppState):
@@ -717,7 +717,7 @@ class EditSaleState(FullEditMixin, LookupMixin, AppState):
             return
 
         self.in_process = True
-        self.item = SaleDAO.get_by_id_with_all_relationship(int(id))
+        self.item = SaleService().get_by_id_with_all_relationship(int(id))
         if self.item is None:
             self.in_process = False
             yield rx.redirect(routes.MOVEMENT_SALES)
@@ -888,10 +888,11 @@ class EditSaleState(FullEditMixin, LookupMixin, AppState):
             "comment": self.item.movement.comment,
             "client_info": self.item.client_info,
         }
-        flag, text, id = SaleDAO.edit_one(form_data, self.user.login)
-        if flag:
-            yield rx.toast.success("Продаж змінено!")
-            yield ListSaleState.on_load()
-            yield rx.redirect(f"{routes.MOVEMENT_SALES_VIEW_ID}{id}", replace=True)
+        try:
+            updated = SaleService().edit_one(form_data, self.user.login)
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
             return
-        yield rx.toast.error(text)
+        yield rx.toast.success("Продаж змінено!")
+        yield ListSaleState.on_load()
+        yield rx.redirect(f"{routes.MOVEMENT_SALES_VIEW_ID}{updated.id}", replace=True)

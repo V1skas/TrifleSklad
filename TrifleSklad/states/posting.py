@@ -10,10 +10,6 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import (
-    MovementDAO,
-    PostingDAO,
-)
 from TrifleSklad.declared import (
     MovementsStatus,
     MovementsType,
@@ -24,9 +20,12 @@ from TrifleSklad.declared import (
 from TrifleSklad.models import Movement, MovementProductsCatalog, Posting
 from TrifleSklad.movement.inline_creators import LookupCreatorsMixin
 from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
+from TrifleSklad.services.errors import ServiceError
+from TrifleSklad.services.movement import MovementService
 from TrifleSklad.services.nds_rate import NdsRateService
 from TrifleSklad.services.owner import OwnerService
 from TrifleSklad.services.payment_type import PaymentTypeService
+from TrifleSklad.services.receipt import PostingService
 from TrifleSklad.services.storage import StorageService
 from TrifleSklad.states.admission import (
     MovementProductCatalogAddEditFormState,
@@ -165,7 +164,7 @@ class ListPostingState(MovementListFilterMixin, LookupMixin, AppState):
             return self._apply_filters()
 
     def _reload(self):
-        self._all_pages, self.items = PostingDAO.get_paginated(
+        self._all_pages, self.items = PostingService().get_paginated(
             self._current_page,
             self._limit,
             self._date_from_eff(),
@@ -575,8 +574,8 @@ class AddPostingState(_PostingLookupsMixin, LookupCreatorsMixin, LookupMixin, Ap
         if self.item.movement.id_destination_owner <= 0:
             yield rx.toast.error("Не обрано власника призначення!")
             return
-        self.item.invoice_number = PostingDAO.normalize_invoice_number(self.item.invoice_number)
-        if PostingDAO.is_invoice_number_exists(self.item.invoice_number):
+        self.item.invoice_number = PostingService.normalize_invoice_number(self.item.invoice_number)
+        if PostingService().is_invoice_number_exists(self.item.invoice_number):
             yield rx.toast.error("Оприбуткування з таким номером накладної вже існує!")
             return
         self.item.movement.id_user = self.user.login
@@ -586,17 +585,18 @@ class AddPostingState(_PostingLookupsMixin, LookupCreatorsMixin, LookupMixin, Ap
                 product.id_storage = self.item.movement.id_destination_storage
                 product.id_owner = self.item.movement.id_destination_owner
 
-        flag, text, new_id = PostingDAO.add_one(self.item, self.user.login)
-        if not flag:
-            yield rx.toast.error(text)
+        try:
+            created = PostingService().add_one(self.item, self.user.login)
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
             return
         if keep:
             await self._reset_for_continue()
-            yield rx.toast.success(text)
+            yield rx.toast.success("Оприбуткування успішно додано!")
             return
-        yield rx.toast.success(text)
+        yield rx.toast.success("Оприбуткування успішно додано!")
         yield ListPostingState.on_load()
-        yield rx.redirect(f"{routes.MOVEMENT_POSTINGS_VIEW_ID}{new_id}", replace=True)
+        yield rx.redirect(f"{routes.MOVEMENT_POSTINGS_VIEW_ID}{created.id}", replace=True)
 
 
 class EditPostingState(_PostingLookupsMixin, FullEditMixin, LookupMixin, AppState):
@@ -628,7 +628,7 @@ class EditPostingState(_PostingLookupsMixin, FullEditMixin, LookupMixin, AppStat
         self.in_process = True
         self._load_all_lookups()
 
-        self.item = PostingDAO.get_by_id_with_all_relationship(int(id))
+        self.item = PostingService().get_by_id_with_all_relationship(int(id))
         if self.item is None:
             self.in_process = False
             yield rx.redirect(routes.MOVEMENT_POSTINGS)
@@ -926,8 +926,8 @@ class EditPostingState(_PostingLookupsMixin, FullEditMixin, LookupMixin, AppStat
         if self.item.movement.id_destination_owner <= 0:
             yield rx.toast.error("Не обрано власника призначення!")
             return
-        self.item.invoice_number = PostingDAO.normalize_invoice_number(self.item.invoice_number)
-        if PostingDAO.is_invoice_number_exists(self.item.invoice_number, exclude_id=self.item.id):
+        self.item.invoice_number = PostingService.normalize_invoice_number(self.item.invoice_number)
+        if PostingService().is_invoice_number_exists(self.item.invoice_number, exclude_id=self.item.id):
             yield rx.toast.error("Оприбуткування з таким номером накладної вже існує!")
             return
         self.item.movement.id_user = self.user.login
@@ -937,19 +937,20 @@ class EditPostingState(_PostingLookupsMixin, FullEditMixin, LookupMixin, AppStat
                 product.id_storage = self.item.movement.id_destination_storage
                 product.id_owner = self.item.movement.id_destination_owner
 
-        flag, text, saved_id = PostingDAO.edit_one(
-            self.item,
-            self.user.login,
-            reason=self.edit_reason,
-            removed_line_ids=list(self.removed_line_ids),
-        )
-        if flag:
-            self.removed_line_ids = []
-            yield rx.toast.success(text)
-            yield ListPostingState.on_load()
-            yield rx.redirect(f"{routes.MOVEMENT_POSTINGS_VIEW_ID}{saved_id}", replace=True)
+        try:
+            updated = PostingService().edit_one(
+                self.item,
+                self.user.login,
+                reason=self.edit_reason,
+                removed_line_ids=list(self.removed_line_ids),
+            )
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
             return
-        yield rx.toast.error(text)
+        self.removed_line_ids = []
+        yield rx.toast.success("Оприбуткування успішно змінено!")
+        yield ListPostingState.on_load()
+        yield rx.redirect(f"{routes.MOVEMENT_POSTINGS_VIEW_ID}{updated.id}", replace=True)
 
 
 class ViewPostingState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
@@ -975,7 +976,7 @@ class ViewPostingState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
         if not id or not str(id).strip().isdigit():
             return
         self.in_process = True
-        item = PostingDAO.get_by_id_with_all_relationship(int(id))
+        item = PostingService().get_by_id_with_all_relationship(int(id))
         if item is None:
             self.in_process = False
             yield rx.redirect(routes.MOVEMENT_POSTINGS)
@@ -1119,16 +1120,17 @@ class ViewPostingState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
             for product in pc.products
         ]
 
-        related_movements = MovementDAO.get_with_products_from_id(list_id_products, self.item.id)
+        related_movements = MovementService().get_with_products_from_id(list_id_products, self.item.id)
         if related_movements:
             self.cancel_conflict_movements = related_movements
             self.is_cancel_conflict_dialog_open = True
             yield rx.toast.error("Видалення неможливе: товар бере участь у пізніших рухах!")
             return
 
-        flag, text = PostingDAO.delete_one(self.item.id, self.user.login, reason=self.cancel_reason)
-        if flag:
-            yield rx.toast.success(text)
-            yield rx.redirect(routes.MOVEMENT_POSTINGS)
+        try:
+            PostingService().delete_one(self.item.id, self.user.login, reason=self.cancel_reason)
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
             return
-        yield rx.toast.error(text)
+        yield rx.toast.success("Оприбуткування успішно видалено!")
+        yield rx.redirect(routes.MOVEMENT_POSTINGS)

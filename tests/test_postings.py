@@ -2,8 +2,8 @@
 
 from TrifleSklad import models, routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import MovementDAO, PostingDAO
 from TrifleSklad.services.product import ProductService
+from TrifleSklad.services.receipt import PostingService
 from TrifleSklad.services.reports.catalog_movements import CatalogMovementsReportService
 from TrifleSklad.services.reports.stock_by_date import StockByDateReportService
 from TrifleSklad.declared import MovementsStatus, MovementsType
@@ -89,11 +89,10 @@ def test_posting_crud_optional_fields_and_audit(rx_session, session, catalog, pl
         price=1200.0,
         serials=("SN-POST-A1", "SN-POST-A2"),
     )
-    ok, msg, p_min_id = PostingDAO.add_one(p_min, "admin")
-    assert ok, msg
+    p_min_id = PostingService().add_one(p_min, "admin").id
     assert p_min_id > 0
 
-    loaded = PostingDAO.get_by_id_with_all_relationship(str(p_min_id))
+    loaded = PostingService().get_by_id_with_all_relationship(p_min_id)
     assert loaded is not None
     assert loaded.id_supplier is None
     assert loaded.id_payment_type is None
@@ -120,18 +119,17 @@ def test_posting_crud_optional_fields_and_audit(rx_session, session, catalog, pl
         price=2500.0,
         serials=("SN-POST-B1",),
     )
-    ok2, msg2, p_full_id = PostingDAO.add_one(p_full, "admin")
-    assert ok2, msg2
+    p_full_id = PostingService().add_one(p_full, "admin").id
 
     # Перевірка унікальності номера накладної
-    assert PostingDAO.is_invoice_number_exists("  POST-001 ") is True
-    assert PostingDAO.is_invoice_number_exists("POST-001", exclude_id=p_full_id) is False
+    assert PostingService().is_invoice_number_exists("  POST-001 ") is True
+    assert PostingService().is_invoice_number_exists("POST-001", exclude_id=p_full_id) is False
 
     # Фільтр supplier="none" знаходить тільки оприбуткування без постачальника
-    _, none_items = PostingDAO.get_paginated(supplier="none")
+    _, none_items = PostingService().get_paginated(supplier="none")
     assert [it.id for it in none_items] == [p_min_id]
 
-    _, sup_items = PostingDAO.get_paginated(supplier=str(supplier.id))
+    _, sup_items = PostingService().get_paginated(supplier=str(supplier.id))
     assert [it.id for it in sup_items] == [p_full_id]
 
     # Маршрут перегляду руху коректний
@@ -148,8 +146,7 @@ def test_posting_crud_optional_fields_and_audit(rx_session, session, catalog, pl
     assert can_nds is False and "оприбуткуваннях" in reason_nds
 
     # 4. Видалення p_full має зняти блокування з довідників
-    del_ok, del_msg = PostingDAO.delete_one(p_full_id, "admin", reason="Тест видалення")
-    assert del_ok, del_msg
+    PostingService().delete_one(p_full_id, "admin", reason="Тест видалення")
     assert SupplierService().can_delete(supplier.id)[0] is True
     assert PaymentTypeService().can_delete(payment_type.id)[0] is True
     assert NdsRateService().can_delete(nds.id)[0] is True
@@ -172,8 +169,7 @@ def test_posting_full_edit_and_reports_integration(rx_session, session, catalog,
         price=950.0,
         serials=("SN-RPT-1",),
     )
-    ok, _, pid = PostingDAO.add_one(p, "admin")
-    assert ok
+    pid = PostingService().add_one(p, "admin").id
 
     unit_id = p.movement.products_catalog[0].products[0].id
 

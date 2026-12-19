@@ -4,7 +4,6 @@ import reflex as rx
 
 from TrifleSklad import routes
 from TrifleSklad.actions import Action
-from TrifleSklad.dao_legacy import MovementDAO
 from TrifleSklad.declared import (
     MovementsStatus,
     MovementsType,
@@ -17,6 +16,7 @@ from TrifleSklad.movement.inline_creators import LookupCreatorsMixin
 from TrifleSklad.movement.list_mixin import ALL, MovementListFilterMixin
 from TrifleSklad.movement.products.backend import ProductsMovementListState
 from TrifleSklad.services.errors import ServiceError
+from TrifleSklad.services.movement import MovementService
 from TrifleSklad.services.movement_edit import FullEditPayload, MovementEditService
 from TrifleSklad.services.product import ProductService
 from TrifleSklad.services.storage import StorageService
@@ -67,7 +67,7 @@ class ListReturnsState(MovementListFilterMixin, LookupMixin, AppState):
             return self._apply_filters()
 
     def _reload(self):
-        self._all_pages, self.items = MovementDAO.get_by_type_paginated(
+        self._all_pages, self.items = MovementService().get_by_type_paginated(
             MovementsType.RETURN,
             self._current_page,
             self._limit,
@@ -134,7 +134,7 @@ class ViewReturnsState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
         if not id or not str(id).strip().isdigit():
             return
         self.in_process = True
-        self.item = MovementDAO.get_by_id_with_product_storage_owner(int(id))
+        self.item = MovementService().get_by_id_with_product_storage_owner(int(id))
         if self.item is None:
             self.in_process = False
             yield rx.redirect(routes.MOVEMENT_RETURNS)
@@ -179,19 +179,18 @@ class ViewReturnsState(CancelWithReasonMixin, AuditHistoryMixin, AppState):
 
         list_id_products: List[int] = [p.id for p in self._products_movement_list_state.items]
 
-        related_movements = MovementDAO.get_with_products_from_id(list_id_products, self.item.id)
+        related_movements = MovementService().get_with_products_from_id(list_id_products, self.item.id)
         if related_movements:
             self.cancel_conflict_movements = related_movements
             self.is_cancel_conflict_dialog_open = True
             yield rx.toast.error("Скасування неможливе: товар бере участь у пізніших рухах!")
             return
 
-        flag, text = MovementDAO.cancel_movement(self.item.id, self.user.login, reason=self.cancel_reason)
-        if not flag:
-            yield rx.toast.error(text)
+        try:
+            MovementService().cancel_movement(self.item.id, self.user.login, reason=self.cancel_reason)
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
             return
-
-        MovementDAO.restore_products_to_previous_location(list_id_products, self.item.id)
         yield rx.toast.success("Повернення скасовано!")
         yield ListReturnsState.on_load()
         yield rx.redirect(f"{routes.MOVEMENT_RETURNS_VIEW_ID}{self.item.id}")
@@ -377,24 +376,21 @@ class AddReturnsState(LookupCreatorsMixin, LookupMixin, AppState):
             "id_user": self.user.login,
         }
 
-        list_id_products: List[int] = [p.id for p in products_list]
-        # Позначки «поза обліком» збираємо ДО MovementDAO.add_one: після нього
-        # сесія закривається й ORM-об'єкти у products_list/self.items стають
-        # expired-detached (навіть читання .id падає DetachedInstanceError).
         excluded_map = self._products_movement_list_state.collect_excluded(products_list)
-        flag, text, id = MovementDAO.add_one(form_data, self.user.login)
-        if flag:
-            ProductService().update_storage(list_id_products, int(self.id_destination_storage))
-            ProductService().set_excluded_flags(excluded_map)
-            if keep:
-                await self._reset_for_continue()
-                yield rx.toast.success("Повернення проведено!")
-                return
-            yield rx.toast.success("Повернення проведено!")
-            yield ListReturnsState.on_load()
-            yield rx.redirect(f"{routes.MOVEMENT_RETURNS_VIEW_ID}{id}", replace=True)
+        try:
+            created = MovementService().add_one(
+                form_data, self.user.login, excluded_flags=excluded_map
+            )
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
             return
-        yield rx.toast.error(text)
+        if keep:
+            await self._reset_for_continue()
+            yield rx.toast.success("Повернення проведено!")
+            return
+        yield rx.toast.success("Повернення проведено!")
+        yield ListReturnsState.on_load()
+        yield rx.redirect(f"{routes.MOVEMENT_RETURNS_VIEW_ID}{created.id}", replace=True)
 
 
 class EditReturnsState(FullEditMixin, LookupMixin, AppState):
@@ -436,7 +432,7 @@ class EditReturnsState(FullEditMixin, LookupMixin, AppState):
             return
 
         self.in_process = True
-        self.item = MovementDAO.get_by_id_with_product_storage_owner(int(id))
+        self.item = MovementService().get_by_id_with_product_storage_owner(int(id))
         if self.item is None:
             self.in_process = False
             yield rx.redirect(routes.MOVEMENT_RETURNS)
@@ -582,10 +578,11 @@ class EditReturnsState(FullEditMixin, LookupMixin, AppState):
             "status": status_index,
             "comment": self.item.comment,
         }
-        flag, text, id = MovementDAO.edit_one(form_data, self.user.login)
-        if flag:
-            yield rx.toast.success("Повернення змінено!")
-            yield ListReturnsState.on_load()
-            yield rx.redirect(f"{routes.MOVEMENT_RETURNS_VIEW_ID}{id}", replace=True)
+        try:
+            updated = MovementService().edit_one(form_data, self.user.login)
+        except ServiceError as e:
+            yield rx.toast.error(str(e))
             return
-        yield rx.toast.error(text)
+        yield rx.toast.success("Повернення змінено!")
+        yield ListReturnsState.on_load()
+        yield rx.redirect(f"{routes.MOVEMENT_RETURNS_VIEW_ID}{updated.id}", replace=True)

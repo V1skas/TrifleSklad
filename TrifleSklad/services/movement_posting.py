@@ -8,9 +8,9 @@ from TrifleSklad.declared import MovementsType
 from TrifleSklad.models import Movement, MovementProducts, MovementProductsCatalog, Product, SaleReturn
 from TrifleSklad.services.errors import ServiceError
 
-# УВАГА: у цьому модулі (як і в services/movement_edit.py) заборонені мутуючі
-# виклики з `dao_legacy` — кожен із них відкриває власну сесію й комітить, що
-# розриває єдину транзакцію перепроводки. Лише `dao/*` із сесією аргументом.
+# УВАГА: у цьому модулі (як і в services/movement_edit.py) працюємо лише через
+# `dao/*` із сесією аргументом без внутрішніх commit, щоб не розривати єдину
+# транзакцію проведення/перепроводки.
 
 # Перевірка джерела: де саме має фізично лежати одиниця, щоб її можна було
 # включити до руху (після revert старого ефекту).
