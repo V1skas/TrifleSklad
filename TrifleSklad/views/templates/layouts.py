@@ -102,6 +102,7 @@ def navbar_link(item: MenuItem) -> rx.Component:
         href=item.url or "#",
         height="70%",
         underline="none",
+        on_click=AppState.mark_menu_navigation,
     )
     if not item.children:
         cond = _item_cond(item)
@@ -142,6 +143,7 @@ def header() -> rx.Component:
                 # Завжди веде на головну, незалежно від поточного розділу.
                 href=routes.WELCOME,
                 underline="none",
+                on_click=AppState.mark_menu_navigation,
                 _hover={"& .logo-sklad": {"text_decoration": "underline"}},
                 flex_shrink="0",
             ),
@@ -206,6 +208,7 @@ def _sidebar_link(item: MenuItem, indent: bool = False) -> rx.Component:
         href=item.url or "#",
         width="100%",
         underline="none",
+        on_click=AppState.mark_menu_navigation,
     )
     cond = _item_cond(item)
     if cond is None:

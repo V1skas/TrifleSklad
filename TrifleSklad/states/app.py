@@ -49,6 +49,10 @@ class AppState(rx.State):
     # у розділі «Рух ТМЦ») згортаються тим самим механізмом expanded_groups.
     expanded_groups: List[str] = []
     feedback_available: bool = False
+    # Лічильник переходів через меню навігації (шапка/бічна панель).
+    # Дозволяє звітам відрізняти повернення «Назад» (значення не змінюється)
+    # від явного входу зі списку меню (значення збільшується).
+    menu_nav_seq: int = 0
 
     def refresh_feedback_available(self) -> None:
         self.feedback_available = NotificationDispatcher.has_enabled_channels()
@@ -58,6 +62,10 @@ class AppState(rx.State):
 
     def _route_param(self, name: str, default: str = "") -> str:
         return route_param(self, name, default)
+
+    @rx.event
+    def mark_menu_navigation(self):
+        self.menu_nav_seq += 1
 
     @rx.event
     def toggle_group(self, group_key: str):

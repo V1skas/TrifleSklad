@@ -20,11 +20,12 @@ from TrifleSklad.declared import (
 )
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.lookup_mixin import LOOKUP_ALL, LookupMixin
+from TrifleSklad.states.report_dialog_mixin import ReportDialogReturnMixin
 
 ALL = "all"
 
 
-class StockReportState(LookupMixin, AppState):
+class StockReportState(LookupMixin, ReportDialogReturnMixin, AppState):
     in_progress: bool = True
 
     # (catalog_id, title, unit, «Загальна кількість», «Одиниць»); останні дві —
@@ -53,8 +54,6 @@ class StockReportState(LookupMixin, AppState):
     @rx.var
     def sort_dir(self) -> str:
         return self.sort_specs[0][1] if self.sort_specs else "asc"
-
-    _keep_dialog_on_return: bool = False
 
     list_categories: List[Tuple[str, str]] = []
     list_owners: List[Tuple[str, str]] = []
@@ -238,7 +237,7 @@ class StockReportState(LookupMixin, AppState):
 
     @rx.event
     def open_unit_view(self, unit_id: str):
-        self._keep_dialog_on_return = True
+        self._mark_dialog_return()
         return rx.redirect(f"{routes.REPORTS_UNITS_VIEW_ID}{unit_id}")
 
     @rx.event
@@ -275,15 +274,10 @@ class StockReportState(LookupMixin, AppState):
 
         # Повернення з детального перегляду одиниці — відновлюємо відкритий діалог
         # (перечитуємо одиниці за збереженою позицією каталогу).
-        if self._keep_dialog_on_return and self.is_units_open and self.selected_catalog_id != -1:
-            self._keep_dialog_on_return = False
+        if self._should_keep_dialog_on_load() and self.is_units_open and self.selected_catalog_id != -1:
             self._load_units(self.selected_catalog_id, self.selected_title)
         else:
-            self._keep_dialog_on_return = False
-            self.is_units_open = False
-            self.unit_rows = []
-            self.selected_title = ""
-            self.selected_catalog_id = -1
+            self.set_units_open(False)
 
         self.in_progress = False
 
@@ -375,6 +369,7 @@ class StockReportState(LookupMixin, AppState):
 
     @rx.event
     def open_units(self, catalog_id: int, title: str):
+        self._clear_dialog_return()
         self._load_units(catalog_id, title)
         self.is_units_open = True
 
@@ -382,6 +377,7 @@ class StockReportState(LookupMixin, AppState):
     def set_units_open(self, value: bool):
         self.is_units_open = value
         if not value:
+            self._clear_dialog_return()
             self.unit_rows = []
             self.selected_title = ""
             self.selected_catalog_id = -1

@@ -20,6 +20,7 @@ from TrifleSklad.services.product_catalog import ProductCatalogService
 from TrifleSklad.services.setting import SettingsService
 from TrifleSklad.states.app import AppState
 from TrifleSklad.states.lookup_mixin import LOOKUP_ALL, LookupMixin
+from TrifleSklad.states.report_dialog_mixin import ReportDialogReturnMixin
 from TrifleSklad.utils.clock import now_local
 
 ALL = "all"
@@ -116,7 +117,7 @@ def _format_csv_line(line, divisible: bool, include_title: bool = False) -> list
     return row
 
 
-class CatalogMovementsReportState(LookupMixin, AppState):
+class CatalogMovementsReportState(LookupMixin, ReportDialogReturnMixin, AppState):
     in_progress: bool = True
 
     # (catalog_id, title, category_title, unit_display, delivered, issued, sold, returned, written_off, last_price, movement_count)
@@ -145,7 +146,6 @@ class CatalogMovementsReportState(LookupMixin, AppState):
 
     # Діалог зі списком рухів обраної позиції.
     is_movements_open: bool = False
-    _keep_dialog_on_return: bool = False
     selected_title: str = ""
     selected_catalog_id: int = -1
     # Статистика обраної позиції для діалогу:
@@ -395,19 +395,17 @@ class CatalogMovementsReportState(LookupMixin, AppState):
         self._init_lookup_slots()
         self._reload()
 
-        # Повернення з перегляду руху — відновлюємо відкритий діалог.
-        if self._keep_dialog_on_return and self.is_movements_open and self.selected_catalog_id != -1:
-            self._keep_dialog_on_return = False
+        # Повернення з перегляду руху — відновлюємо відкритий діалог (разом зі сторінкою пагінації).
+        if self._should_keep_dialog_on_load() and self.is_movements_open and self.selected_catalog_id != -1:
             self._load_movements(self.selected_catalog_id, self.selected_title)
         else:
-            self._keep_dialog_on_return = False
             self.set_movements_open(False)
 
         self.in_progress = False
 
     @rx.event
     def open_movement_view(self, url: str):
-        self._keep_dialog_on_return = True
+        self._mark_dialog_return()
         return rx.redirect(url)
 
     @rx.event
@@ -597,6 +595,10 @@ class CatalogMovementsReportState(LookupMixin, AppState):
             movement_types=movement_types,
             accounting=self.filter_accounting,
         )
+        if self._dialog_limit:
+            total_pages = max(1, (count_items + self._dialog_limit - 1) // self._dialog_limit)
+            if self._dialog_current_page > total_pages:
+                self._dialog_current_page = total_pages
         self._dialog_all_pages, lines = MovementDAO.get_movements_by_catalog(
             catalog_id,
             page=self._dialog_current_page,
@@ -645,6 +647,7 @@ class CatalogMovementsReportState(LookupMixin, AppState):
 
     @rx.event
     def open_movements(self, catalog_id: int, title: str):
+        self._clear_dialog_return()
         self._dialog_current_page = 1
         self._load_movements(catalog_id, title)
         self.is_movements_open = True
@@ -653,6 +656,7 @@ class CatalogMovementsReportState(LookupMixin, AppState):
     def set_movements_open(self, value: bool):
         self.is_movements_open = value
         if not value:
+            self._clear_dialog_return()
             self.movement_rows = []
             self.selected_title = ""
             self.selected_catalog_id = -1
