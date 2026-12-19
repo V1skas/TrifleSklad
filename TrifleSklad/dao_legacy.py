@@ -1964,6 +1964,7 @@ class ProductDAO:
                 joinedload(Product.storage),
                 joinedload(Product.owner),
             )
+            .join(ProductCatalog, ProductCatalog.id == Product.id_product_catalog)
             .join(Storage, Storage.id == Product.id_storage)
             .where(Product.is_deleted == False)
             .where(Storage.is_deleted == False)
@@ -1985,6 +1986,7 @@ class ProductDAO:
             if term:
                 like = f"%{term.lower()}%"
                 conditions = [
+                    func.lower(ProductCatalog.title).like(like),
                     func.lower(func.coalesce(Product.serial_number, "")).like(like),
                 ]
                 if term.isdigit():
