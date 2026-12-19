@@ -199,6 +199,7 @@ def _option_row(
         class_name="trifle-combobox-option",
         role="option",
         aria_selected=is_selected,
+        title=option.label,
         on_click=lambda: state_cls.lookup_select(slot, option.id, option.label),
     )
 
@@ -277,6 +278,7 @@ def async_combobox(
     else:
         trigger_props.setdefault("width", width)
 
+    trigger_props.setdefault("title", display_text)
     trigger_btn = rx.el.button(
         rx.text(
             display_text,
@@ -377,6 +379,7 @@ def async_combobox(
                         ),
                         on_load_more=lambda: state_cls.lookup_load_more(slot),
                         max_height="18rem",
+                        overflow_x="hidden",
                         width="100%",
                     ),
                     spacing="2",
@@ -386,8 +389,8 @@ def async_combobox(
                 is_open=is_open,
             ),
             min_width="var(--radix-popover-trigger-width)",
-            width="max(var(--radix-popover-trigger-width), 18rem)",
-            max_width="90vw",
+            width="max-content",
+            max_width="min(42rem, 90vw)",
             padding="0.5rem",
         ),
         open=is_open,

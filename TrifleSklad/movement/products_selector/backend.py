@@ -318,9 +318,17 @@ class ProductsSelectorState(LookupMixin, rx.State):
         return any(opt[1] == value for opt in options)
 
     def _catalog_slot_filters(self) -> Dict[str, object]:
-        return {
+        filters: Dict[str, object] = {
             "category_id": self.filter_category if self.filter_category != ALL else None,
+            "in_stock_only": True,
         }
+        if self.filter_by_storage > 0:
+            filters["storage_id"] = self.filter_by_storage
+        if self.filter_by_owner > 0:
+            filters["owner_id"] = self.filter_by_owner
+        if self.exclude_products:
+            filters["exclude_product_ids"] = list(self.exclude_products)
+        return filters
 
     def set_filter(
         self,
@@ -343,6 +351,15 @@ class ProductsSelectorState(LookupMixin, rx.State):
         if not self._filter_in_options(self.filter_category, self.category_options):
             self.filter_category = ALL
             self.filter_catalog = ALL
+        if self._catalog_id_value() != -1:
+            units_avail, _ = ProductDAO.get_stock_totals_by_owner_storage(
+                self.filter_by_owner,
+                self.filter_by_storage,
+                self._catalog_id_value(),
+                list(self.exclude_products),
+            )
+            if units_avail <= 0:
+                self.filter_catalog = ALL
         self.lookup_init_slot(
             "filter_catalog",
             "product_catalog",
@@ -382,7 +399,7 @@ class ProductsSelectorState(LookupMixin, rx.State):
 
     def on_lookup_selected(self, slot: str, item_id: str):
         if slot == "filter_catalog":
-            return self.change_filter_catalog(item_id)
+            return ProductsSelectorState.change_filter_catalog(item_id)
 
     @rx.event
     def reset_filters(self):

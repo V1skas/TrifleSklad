@@ -304,6 +304,32 @@ class LookupService:
         if exclude_ids:
             stmt = stmt.where(col(ProductCatalog.id).notin_(exclude_ids))
 
+        storage_id = _parse_int_id(filters.get("storage_id"))
+        owner_id = _parse_int_id(filters.get("owner_id"))
+        exclude_product_ids = _parse_int_list(filters.get("exclude_product_ids"))
+        in_stock_only = bool(filters.get("in_stock_only"))
+        if (
+            in_stock_only
+            or storage_id is not None
+            or owner_id is not None
+            or exclude_product_ids
+        ):
+            stock_stmt = (
+                sa.select(sa.literal(1))
+                .select_from(Product)
+                .where(
+                    col(Product.id_product_catalog) == col(ProductCatalog.id),
+                    col(Product.is_deleted) == False,
+                )
+            )
+            if storage_id is not None:
+                stock_stmt = stock_stmt.where(col(Product.id_storage) == storage_id)
+            if owner_id is not None:
+                stock_stmt = stock_stmt.where(col(Product.id_owner) == owner_id)
+            if exclude_product_ids:
+                stock_stmt = stock_stmt.where(col(Product.id).notin_(exclude_product_ids))
+            stmt = stmt.where(stock_stmt.exists())
+
         if term:
             stmt = stmt.where(like_ci(col(ProductCatalog.title), term))
 
