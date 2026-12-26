@@ -216,7 +216,7 @@ class ProductService:
             return
         try:
             with rx.session() as session:
-                units = ProductDao.get_by_ids(session, ids, with_catalog=True)
+                units = ProductDao.get_by_ids(session, ids, with_catalog=False)
                 ProductDao.apply_issue_relocation(session, units, owner_id, storage_id)
                 session.commit()
         except SQLAlchemyError as e:

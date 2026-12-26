@@ -384,7 +384,9 @@ def test_issue_and_client_issue_lifecycle_with_request_revert(
         issue, "admin", serials={u_uniq.id: "ISS-NEW"}, request_id=req.id
     )
     session.expire_all()
-    assert session.get(models.Product, u_exp.id).is_deleted is True
+    u_exp_db = session.get(models.Product, u_exp.id)
+    assert u_exp_db.is_deleted is False
+    assert u_exp_db.id_storage == site.id
     u_uniq_db = session.get(models.Product, u_uniq.id)
     assert u_uniq_db.is_deleted is False
     assert u_uniq_db.id_storage == site.id
@@ -404,13 +406,15 @@ def test_issue_and_client_issue_lifecycle_with_request_revert(
         created_iss.id, "admin", reason="Відміна", revert_stock=True, revert_request=True
     )
     session.expire_all()
-    assert session.get(models.Product, u_exp.id).is_deleted is False
+    u_exp_db = session.get(models.Product, u_exp.id)
+    assert u_exp_db.is_deleted is False
+    assert u_exp_db.id_storage == warehouse.id
     assert session.get(models.Product, u_uniq.id).id_storage == warehouse.id
     req_db = session.get(models.Request, req.id)
     assert req_db.status == RequestStatus.NEW
     assert req_db.id_movement is None
 
-    # ClientIssueService: витратний списується, унікальний переїжджає до клієнта
+    # ClientIssueService: і витратний, і унікальний переїжджають до клієнта без списання
     c_exp = make_unit(session, cable, warehouse, owner, count=50)
     c_uniq = make_unit(session, device, warehouse, owner, serial="CLI-1")
     cli = models.ClientIssue(
@@ -439,7 +443,9 @@ def test_issue_and_client_issue_lifecycle_with_request_revert(
     csvc = ClientIssueService()
     created_cli = csvc.add_one(cli, "admin", serials={c_uniq.id: "CLI-1-NEW"})
     session.expire_all()
-    assert session.get(models.Product, c_exp.id).is_deleted is True
+    c_exp_db = session.get(models.Product, c_exp.id)
+    assert c_exp_db.is_deleted is False
+    assert c_exp_db.id_storage == client_st.id
     c_uniq_db = session.get(models.Product, c_uniq.id)
     assert c_uniq_db.id_storage == client_st.id
     assert c_uniq_db.serial_number == "CLI-1-NEW"
@@ -455,7 +461,9 @@ def test_issue_and_client_issue_lifecycle_with_request_revert(
 
     MovementService().cancel_movement(created_cli.id, "admin", reason="Відміна клієнту")
     session.expire_all()
-    assert session.get(models.Product, c_exp.id).is_deleted is False
+    c_exp_db = session.get(models.Product, c_exp.id)
+    assert c_exp_db.is_deleted is False
+    assert c_exp_db.id_storage == warehouse.id
     assert session.get(models.Product, c_uniq.id).id_storage == warehouse.id
 
 

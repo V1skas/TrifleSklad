@@ -490,9 +490,9 @@ def test_edit_transfer_preserves_count_owner_and_serial_for_each_type(
     )
 
 
-def test_edit_issue_writes_off_consumables_and_moves_unique(session, rx_session, catalog, places):
-    """Видача: витратний (подільний і простий неунікальний) списується на місці,
-    унікальний (серійний) переїжджає на площадку. Правка зберігає цю різницю."""
+def test_edit_issue_moves_all_product_types(session, rx_session, catalog, places):
+    """Видача переносить усі типи ТМЦ (подільний, простий неунікальний і
+    серійний) на площадку без списання. Правка зберігає це правило."""
     from TrifleSklad.services import movement_posting
 
     cable, device = catalog
@@ -540,9 +540,9 @@ def test_edit_issue_writes_off_consumables_and_moves_unique(session, rx_session,
     d = session.get(Product, divisible.id)
     p = session.get(Product, plain.id)
     s = session.get(Product, serial.id)
-    # Витратні списані на місці (джерело), унікальний переміщений на площадку.
-    assert d.is_deleted is True and (d.id_storage, d.id_owner) == (warehouse.id, owner.id)
-    assert p.is_deleted is True and (p.id_storage, p.id_owner) == (warehouse.id, owner.id)
+    # Усі типи ТМЦ переміщені на площадку без списання.
+    assert d.is_deleted is False and (d.id_storage, d.id_owner) == (site.id, owner2.id)
+    assert p.is_deleted is False and (p.id_storage, p.id_owner) == (site.id, owner2.id)
     assert s.is_deleted is False and (s.id_storage, s.id_owner) == (site.id, owner2.id)
     assert s.serial_number == "СН-5"
 

@@ -37,7 +37,7 @@ def test_stock_on_date_historical_reconstruction(
     router2 = make_unit(session, device, site, owner, count=1.0, serial="SN-2")
     conn1 = make_unit(session, connector, warehouse1, owner, count=1.0)
     conn2 = make_unit(
-        session, connector, warehouse1, owner, count=1.0, is_deleted=True
+        session, connector, site, owner, count=1.0, is_deleted=False
     )
 
     make_movement(
@@ -71,7 +71,7 @@ def test_stock_on_date_historical_reconstruction(
 
     # 2026-03-15: Видача на Площадку:
     # - router2 (унікальний -> переміщується на Площадку)
-    # - conn2 (неунікальний -> списується при видачі)
+    # - conn2 (неунікальний -> також переміщується на Площадку без списання)
     make_movement(
         session,
         MovementsType.ISSUE,
@@ -132,13 +132,13 @@ def test_stock_on_date_historical_reconstruction(
     assert units_w1 == [(cable_parent.id, "", 70.0, "м", True)]
 
     # 4) Перевірка ПІСЛЯ видачі (2026-03-20):
-    # Конектор conn2 списаний при видачі -> залишилась 1 од.
-    # Роутер router2 на Площадці -> загалом 2 од., але якщо виключити Площадки -> 1 од.
+    # Конектор conn2 і роутер router2 на Площадці -> загалом по 2 од.,
+    # але якщо виключити Площадки -> по 1 од. (лише Склад №1).
     stock_mar20_all = {
         r[0]: (r[3], r[4])
         for r in StockByDateReportService().get_stock_on_date_grouped(target_date="2026-03-20")
     }
-    assert stock_mar20_all[connector.id] == (1.0, 1)
+    assert stock_mar20_all[connector.id] == (2.0, 2)
     assert stock_mar20_all[device.id] == (2.0, 2)
 
     stock_mar20_no_sites = {
@@ -148,7 +148,61 @@ def test_stock_on_date_historical_reconstruction(
             exclude_types=[StorageType.TECHNICAL_SITE],
         )
     }
+    assert stock_mar20_no_sites[connector.id] == (1.0, 1)
     assert stock_mar20_no_sites[device.id] == (1.0, 1)
+
+
+def test_stock_on_date_non_serial_issue_then_return(
+    session: Session, rx_session, catalog, places
+):
+    """Несерійний ТМЦ видано на площадку 15-го і повернуто на склад 20-го:
+    станом на 17-те одиниця має реконструюватися на площадці, а не зникати."""
+    cable, _ = catalog
+    warehouse1, _, site, owner, _ = places
+
+    # Поточний стан після RETURN 20-го: одиниця знову на warehouse1, is_deleted=False
+    unit = make_unit(session, cable, warehouse1, owner, count=50.0, is_deleted=False)
+    make_movement(
+        session,
+        MovementsType.ADMISSION,
+        [unit],
+        destination_storage=warehouse1,
+        destination_owner=owner,
+        date="2026-03-10",
+    )
+    make_movement(
+        session,
+        MovementsType.ISSUE,
+        [unit],
+        incoming_storage=warehouse1,
+        incoming_owner=owner,
+        destination_storage=site,
+        destination_owner=owner,
+        date="2026-03-15",
+    )
+    make_movement(
+        session,
+        MovementsType.RETURN,
+        [unit],
+        incoming_storage=site,
+        destination_storage=warehouse1,
+        date="2026-03-20",
+    )
+
+    units_on_site_mar17 = StockByDateReportService().get_stock_on_date_units(
+        target_date="2026-03-17", catalog_id=cable.id, storage_id=site.id
+    )
+    assert units_on_site_mar17 == [(unit.id, "", 50.0, "м", True)]
+
+    units_on_w1_mar17 = StockByDateReportService().get_stock_on_date_units(
+        target_date="2026-03-17", catalog_id=cable.id, storage_id=warehouse1.id
+    )
+    assert units_on_w1_mar17 == []
+
+    units_on_w1_mar21 = StockByDateReportService().get_stock_on_date_units(
+        target_date="2026-03-21", catalog_id=cable.id, storage_id=warehouse1.id
+    )
+    assert units_on_w1_mar21 == [(unit.id, "", 50.0, "м", True)]
 
 
 def test_stock_by_date_csv_exports(

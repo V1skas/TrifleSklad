@@ -67,16 +67,9 @@ class ProductDao:
     def apply_issue_relocation(
         session: Session, units: Sequence[Product], owner_id: int, storage_id: int
     ) -> None:
-        """Ефект видачі на площадку/відділ/клієнта: витратний (неунікальний) ТМЦ
-        списується на місці, унікальний (серійний) — переїжджає на призначення."""
-        write_off_ids = [
-            unit.id for unit in units if unit.product_catalog is not None and not unit.product_catalog.uniq
-        ]
-        movable_ids = [unit.id for unit in units if unit.id not in write_off_ids]
-        if write_off_ids:
-            ProductDao.soft_delete(session, write_off_ids)
-        if movable_ids:
-            ProductDao.relocate(session, movable_ids, owner_id, storage_id)
+        """Ефект видачі на площадку/відділ/клієнта: будь-який ТМЦ незалежно від
+        `uniq` не списується, а переноситься на баланс об'єкта/клієнта призначення."""
+        ProductDao.relocate(session, [unit.id for unit in units], owner_id, storage_id)
 
     @staticmethod
     def set_serial_numbers(session: Session, serials: Dict[int, str]) -> None:

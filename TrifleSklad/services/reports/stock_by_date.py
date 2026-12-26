@@ -48,7 +48,6 @@ class StockByDateReportService:
             ProductCatalog.title,
             ProductCatalog.unit,
             ProductCatalog.divisible,
-            ProductCatalog.uniq,
             ProductCatalog.capacity_unit,
         )
         if catalog_id is not None:
@@ -63,7 +62,7 @@ class StockByDateReportService:
         if not cat_rows:
             return []
         catalogs_by_id = {
-            row[0]: (row[1], measure_unit(bool(row[3]), row[2], row[5]), bool(row[3]), bool(row[4]))
+            row[0]: (row[1], measure_unit(bool(row[3]), row[2], row[4]), bool(row[3]))
             for row in cat_rows
         }
         eligible_catalog_ids = list(catalogs_by_id.keys())
@@ -172,7 +171,7 @@ class StockByDateReportService:
             cat_info = catalogs_by_id.get(cid)
             if cat_info is None:
                 continue
-            cat_title, cat_unit, divisible, uniq = cat_info
+            cat_title, cat_unit, divisible = cat_info
 
             if term:
                 sn_lower = (serial_number or "").lower()
@@ -222,13 +221,10 @@ class StockByDateReportService:
                             MovementsType.MOVEMENT,
                             MovementsType.RETURN,
                             MovementsType.SALE_RETURN,
+                            MovementsType.ISSUE,
+                            MovementsType.CLIENT_ISSUE,
                         ):
                             eff_storage_id = dst_st
-                        elif mtype in (MovementsType.ISSUE, MovementsType.CLIENT_ISSUE):
-                            if uniq:
-                                eff_storage_id = dst_st
-                            else:
-                                continue
                         else:
                             continue
                 else:

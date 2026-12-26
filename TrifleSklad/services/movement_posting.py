@@ -62,8 +62,9 @@ def _revert_to_source_storage(session: Session, movement: Movement, old_unit_ids
 def _revert_restore_and_source(
     session: Session, movement: Movement, old_unit_ids: List[int]
 ) -> None:
-    """Видача/видача клієнту: спершу повернути списані витратні одиниці
-    (`is_deleted=False`), потім усі — назад у джерело руху."""
+    """Видача/видача клієнту: відновлює `is_deleted=False` (безпечно для нових
+    видач і зберігає коректний відкат історичних, проведених за старим правилом)
+    та повертає всі одиниці в джерело руху з шапки."""
     ProductDao.restore(session, old_unit_ids)
     ProductDao.relocate(
         session, old_unit_ids, movement.id_incoming_owner, movement.id_incoming_storage

@@ -752,17 +752,10 @@ def seed_relocations(ctx: LookupContext, pool: StockPool, admin_login: str, n: i
 
 def _apply_issue_relocation(session, products: List[Product], pool: StockPool, dst_storage: int, dst_owner: int) -> None:
     for p in products:
-        meta = pool.units.get(p.id)
-        uniq = meta["uniq"] if meta else False
-        if uniq:
-            p.id_storage = dst_storage
-            p.id_owner = dst_owner
-            session.add(p)
-            pool.relocate(p.id, dst_storage, dst_owner)
-        else:
-            p.is_deleted = True
-            session.add(p)
-            pool.remove(p.id)
+        p.id_storage = dst_storage
+        p.id_owner = dst_owner
+        session.add(p)
+        pool.relocate(p.id, dst_storage, dst_owner)
 
 
 def seed_issues(ctx: LookupContext, pool: StockPool, admin_login: str, n: int = 35) -> List[int]:

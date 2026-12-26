@@ -79,7 +79,7 @@ def test_revert_uses_header_not_current_unit_owner(session, catalog, places):
     movement_posting.validate_source(session, transfer, [unit])
 
 
-def test_issue_writes_off_consumables_and_moves_uniq(session, catalog, places):
+def test_issue_moves_both_consumables_and_uniq(session, catalog, places):
     cable, device = catalog
     warehouse, _, site, owner, owner2 = places
     consumable = make_unit(session, cable, warehouse, owner, count=100)
@@ -96,9 +96,9 @@ def test_issue_writes_off_consumables_and_moves_uniq(session, catalog, places):
 
     movement_posting.apply(session, issue, [consumable, serial_unit])
 
-    # Витратний ТМЦ списується на місці, унікальний — переїжджає на площадку.
-    assert consumable.is_deleted is True
-    assert (consumable.id_storage, consumable.id_owner) == (warehouse.id, owner.id)
+    # Будь-який ТМЦ (і витратний, і унікальний) переїжджає на площадку без списання.
+    assert consumable.is_deleted is False
+    assert (consumable.id_storage, consumable.id_owner) == (site.id, owner2.id)
     assert serial_unit.is_deleted is False
     assert (serial_unit.id_storage, serial_unit.id_owner) == (site.id, owner2.id)
 
@@ -203,7 +203,36 @@ def test_client_issue_behaves_like_issue(session, catalog, places):
 
     movement_posting.apply(session, client_issue, [consumable])
 
-    assert consumable.is_deleted is True
+    assert consumable.is_deleted is False
+    assert (consumable.id_storage, consumable.id_owner) == (site.id, owner2.id)
+
+    movement_posting.revert(session, client_issue, [consumable.id])
+
+    assert consumable.is_deleted is False
+    assert (consumable.id_storage, consumable.id_owner) == (warehouse.id, owner.id)
+
+
+def test_issue_revert_restores_historical_deleted_consumable(session, catalog, places):
+    """Зворотна сумісність: відкат історичної видачі, де витратний ТМЦ був
+    списаний на складі (`is_deleted=True`), відновлює `is_deleted=False` і
+    повертає одиницю в джерело."""
+    cable, _ = catalog
+    warehouse, _, site, owner, owner2 = places
+    consumable = make_unit(session, cable, warehouse, owner, count=100, is_deleted=True)
+    issue = make_movement(
+        session,
+        MovementsType.ISSUE,
+        [consumable],
+        incoming_storage=warehouse,
+        incoming_owner=owner,
+        destination_storage=site,
+        destination_owner=owner2,
+    )
+
+    movement_posting.revert(session, issue, [consumable.id])
+
+    assert consumable.is_deleted is False
+    assert (consumable.id_storage, consumable.id_owner) == (warehouse.id, owner.id)
 
 
 def test_admission_apply_places_units_at_destination(session, catalog, places):

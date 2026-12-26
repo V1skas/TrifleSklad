@@ -3,7 +3,7 @@
 Отмена выдачи -> повторна звірка залишків, статусу заявки та історії одиниці."""
 
 from TrifleSklad import models
-from TrifleSklad.declared import MovementsStatus, MovementsType, RequestStatus
+from TrifleSklad.declared import MovementsStatus, MovementsType, RequestStatus, StorageType
 from TrifleSklad.services.issue import IssueService
 from TrifleSklad.services.movement import MovementService
 from TrifleSklad.services.receipt import AdmissionService
@@ -117,7 +117,7 @@ def test_end_to_end_chain_and_all_four_reports(rx_session, session, catalog, pla
         position_units={cable.id: [cable_unit.id], device.id: [dev_unit.id]},
     )
 
-    # 4. Видача за заявкою на site (кабель списується, роутер переїжджає)
+    # 4. Видача за заявкою на site (і кабель, і роутер переїжджають на площадку без списання)
     iss = IssueService().add_one(
         models.Issue(
             id_recipient=worker.id,
@@ -149,9 +149,20 @@ def test_end_to_end_chain_and_all_four_reports(rx_session, session, catalog, pla
     # 5. Звірка всіх 4 звітів
     stock_rows = StockReportService().get_stock_grouped()
     stock_by_cat = {r[0]: r[4] for r in stock_rows}
-    # Кабель списано при видачі, роутер на площадці
-    assert stock_by_cat.get(cable.id, 0) == 0
+    # І кабель, і роутер знаходяться на площадці без списання
+    assert stock_by_cat.get(cable.id) == 1
     assert stock_by_cat.get(device.id) == 1
+
+    stock_no_sites = {
+        r[0]: r[4]
+        for r in StockReportService().get_stock_grouped(
+            exclude_types=[StorageType.TECHNICAL_SITE]
+        )
+    }
+    assert stock_no_sites.get(cable.id, 0) == 0
+
+    cable_on_site = StockReportService().get_stock_units(cable.id, storage_id=site.id)
+    assert [(u.id, u.id_storage) for u in cable_on_site] == [(cable_unit.id, site.id)]
 
     # На дату 2026-08-03 (після переміщення, до видачі) обидва на складі №2
     sbd_before = StockByDateReportService().get_stock_on_date_grouped(
